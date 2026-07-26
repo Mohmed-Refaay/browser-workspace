@@ -18,8 +18,9 @@
   .lesson-list > li:first-child { border-top: 1px solid var(--rule); }
   .lesson-list a.lesson {
     display: grid;
-    grid-template-columns: 3.5rem 1fr;
+    grid-template-columns: 3.5rem 1fr auto;
     gap: 0.75rem 1rem;
+    align-items: start;
     padding: 0.85rem 0.15rem;
     text-decoration: none;
     color: inherit;
@@ -46,9 +47,21 @@
     color: var(--ink-soft);
     margin-top: 0.15rem;
   }
+  .lesson-list .status {
+    font-family: var(--sans);
+    font-size: 0.72rem;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--ink-soft);
+    padding-top: 0.25rem;
+    white-space: nowrap;
+  }
+  .lesson-list li[data-status="done"] .status { color: var(--success); }
+  .lesson-list li[data-status="in-progress"] .status { color: var(--accent); }
+  .lesson-list li[data-status="done"] .title { color: var(--ink-soft); font-weight: 500; }
   .demos {
-    grid-column: 2;
-    margin: 0.45rem 0 0;
+    grid-column: 2 / -1;
+    margin: 0.45rem 0 0.85rem 4.25rem;
     padding: 0;
     list-style: none;
     font-family: var(--sans);
@@ -68,6 +81,30 @@
     color: var(--ink-soft);
     margin: 0 0 0.5rem;
   }
+  .focus {
+    border-left: 3px solid var(--accent);
+    background: var(--accent-soft);
+    padding: 0.75rem 1rem;
+    margin: 1.25rem 0 0;
+    font-family: var(--sans);
+    font-size: 0.92rem;
+    border-radius: 0 4px 4px 0;
+  }
+  .focus .label {
+    display: block;
+    font-size: 0.72rem;
+    text-transform: uppercase;
+    letter-spacing: 0.1em;
+    color: var(--accent);
+    margin-bottom: 0.35rem;
+    font-weight: 700;
+  }
+  .legend {
+    font-family: var(--sans);
+    font-size: 0.8rem;
+    color: var(--ink-soft);
+    margin: 2rem 0 0;
+  }
 </style>
 </head>
 <body>
@@ -81,69 +118,82 @@
 <h1>Browser Workspace</h1>
 <p>Short interactive lessons on the pixel pipeline, the event loop, modern browser APIs, and the HTTP headers that shape security and performance. Open a lesson to read, run demos, and quiz yourself.</p>
 
+<div class="focus">
+  <span class="label">Current focus</span>
+  Lesson 06 — Observer APIs (in progress; probed 2026-07-26, see <a href="learning-records/2026-07-26-observers-probe.md">learning-records/</a>)
+</div>
+
 <section class="track">
   <h2>Foundations</h2>
   <p class="track-note">Pipeline, scheduling, workers, observers, and measurement.</p>
   <ol class="lesson-list">
-    <li>
+    <li data-status="done">
       <a class="lesson" href="lessons/0001-the-pixel-pipeline.html">
         <span class="num">01</span>
         <span class="title">The Pixel Pipeline</span>
+        <span class="status">Done</span>
         <span class="blurb">The mental model everything hangs off</span>
       </a>
       <ul class="demos">
         <li><a href="lessons/0001-budgets-demo.html">Demo — 16.6ms vs 50ms</a></li>
       </ul>
     </li>
-    <li>
+    <li data-status="done">
       <a class="lesson" href="lessons/0002-the-event-loop.html">
         <span class="num">02</span>
         <span class="title">The Event Loop</span>
+        <span class="status">Done</span>
         <span class="blurb">The other half of the mental model</span>
       </a>
       <ul class="demos">
         <li><a href="lessons/0002-event-loop-demo.html">Demo — see it run</a></li>
       </ul>
     </li>
-    <li>
+    <li data-status="done">
       <a class="lesson" href="lessons/0003-raf-and-ric.html">
         <span class="num">03</span>
         <span class="title">requestAnimationFrame &amp; requestIdleCallback</span>
+        <span class="status">Done</span>
         <span class="blurb">Hooking into the event loop</span>
       </a>
     </li>
-    <li>
+    <li data-status="done">
       <a class="lesson" href="lessons/0004-microtasks-vs-macrotasks.html">
         <span class="num">04</span>
         <span class="title">Microtasks vs macrotasks</span>
+        <span class="status">Done</span>
         <span class="blurb">Every queue in the loop</span>
       </a>
     </li>
-    <li>
+    <li data-status="done">
       <a class="lesson" href="lessons/0005-web-workers.html">
         <span class="num">05</span>
         <span class="title">Web Workers</span>
+        <span class="status">Done</span>
         <span class="blurb">Off the main thread, entirely</span>
       </a>
     </li>
-    <li>
+    <li data-status="done">
       <a class="lesson" href="lessons/0005b-transfer-blobs-object-urls.html">
         <span class="num">05b</span>
         <span class="title">Structured clone, transferables, Blob &amp; object URLs</span>
+        <span class="status">Done</span>
         <span class="blurb">How bytes actually move between threads</span>
       </a>
     </li>
-    <li>
+    <li data-status="in-progress">
       <a class="lesson" href="lessons/0006-observers.html">
         <span class="num">06</span>
         <span class="title">Observer APIs</span>
+        <span class="status">In progress</span>
         <span class="blurb">Reacting to layout without polling</span>
       </a>
     </li>
-    <li>
+    <li data-status="open">
       <a class="lesson" href="lessons/0007-performance-api.html">
         <span class="num">07</span>
         <span class="title">The Performance API</span>
+        <span class="status">Open</span>
         <span class="blurb">How the browser tells you about performance</span>
       </a>
     </li>
@@ -152,45 +202,52 @@
 
 <section class="track">
   <h2>Headers track</h2>
-  <p class="track-note">From Content-Type through CORS to COOP/COEP and performance headers.</p>
+  <p class="track-note">From Content-Type through CORS to COOP/COEP and performance headers. Prompted by SharedArrayBuffer needing COOP+COEP in Lesson 05b; Lesson 10 is the direct answer, 08–09 are prerequisites.</p>
   <ol class="lesson-list">
-    <li>
+    <li data-status="open">
       <a class="lesson" href="lessons/0008-http-headers.html">
         <span class="num">08</span>
         <span class="title">Headers: the browser's instruction set</span>
+        <span class="status">Open</span>
         <span class="blurb">Start of the headers track</span>
       </a>
     </li>
-    <li>
+    <li data-status="open">
       <a class="lesson" href="lessons/0009-origins-and-cors.html">
         <span class="num">09</span>
         <span class="title">Origins, CORS &amp; credentials</span>
+        <span class="status">Open</span>
         <span class="blurb">The boundary everything else is built on</span>
       </a>
     </li>
-    <li>
+    <li data-status="open">
       <a class="lesson" href="lessons/0010-cross-origin-isolation.html">
         <span class="num">10</span>
         <span class="title">Cross-origin isolation</span>
+        <span class="status">Open</span>
         <span class="blurb">Why two headers to unlock one class</span>
       </a>
     </li>
-    <li>
+    <li data-status="open">
       <a class="lesson" href="lessons/0011-security-policy-headers.html">
         <span class="num">11</span>
         <span class="title">Security policy headers</span>
+        <span class="status">Open</span>
         <span class="blurb">Assume the injection already happened</span>
       </a>
     </li>
-    <li>
+    <li data-status="open">
       <a class="lesson" href="lessons/0012-performance-headers.html">
         <span class="num">12</span>
         <span class="title">Headers that shape performance</span>
+        <span class="status">Open</span>
         <span class="blurb">Latency you can't fix in JavaScript</span>
       </a>
     </li>
   </ol>
 </section>
+
+<p class="legend">Status: Done · In progress · Open. A lesson is done only when confirmed.</p>
 
 <div class="lesson-footer">
   <div>Local study workspace — open any lesson and work through it at your own pace.</div>

@@ -1,0 +1,15 @@
+---
+description: index.html is the single source of truth for lesson progress
+alwaysApply: true
+---
+
+# Progress tracking
+
+- **`index.html` is the single source of truth** for lesson progress, current focus, and completion status.
+- Read `index.html` (not `PROGRESS.md`) at the start of teaching or progress checks.
+- When a lesson status changes, update `index.html` only:
+  - `data-status="done" | "in-progress" | "open"` on each lesson `<li>`
+  - matching `.status` label (`Done` / `In progress` / `Open`)
+  - the **Current focus** callout at the top
+- Do not update or revive `PROGRESS.md` for tracking. Treat it as obsolete if present.
+- A lesson is done only when the learner confirms.
