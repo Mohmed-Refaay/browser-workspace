@@ -16,7 +16,9 @@
   }
   .demo .hint { color: var(--ink-soft); font-size: 0.85rem; margin-top: 0.5rem; font-family: var(--sans); }
   .scroller {
-    height: 260px; overflow-y: auto; border: 1px solid var(--rule); padding: 1rem;
+    height: 260px; overflow-y: auto; -webkit-overflow-scrolling: touch;
+    touch-action: pan-y; overscroll-behavior: contain;
+    border: 1px solid var(--rule); padding: 1rem;
     background: var(--code-bg); border-radius: 4px;
   }
   .card {
@@ -27,10 +29,24 @@
   }
   .card.visible { background: var(--accent-soft); border-color: var(--accent); }
   .resizable {
-    resize: both; overflow: auto; width: 300px; height: 120px;
+    resize: both; overflow: auto;
+    width: min(300px, 100%); height: 120px; max-width: 100%;
+    box-sizing: border-box;
     padding: 1rem; border: 2px dashed var(--accent); background: var(--paper);
     margin: 0.5rem 0; border-radius: 4px; font-family: var(--sans); font-size: 0.9rem;
   }
+  .size-controls {
+    display: flex; flex-wrap: wrap; gap: 0.35rem; align-items: center;
+    margin: 0.5rem 0 0.25rem; font-family: var(--sans); font-size: 0.85rem;
+  }
+  .size-controls button {
+    font-family: var(--sans); font-size: 0.85rem;
+    padding: 0.45rem 0.75rem; min-height: 2.5rem;
+    border: 1px solid var(--rule); border-radius: 4px;
+    background: var(--paper); color: var(--ink); cursor: pointer;
+  }
+  .size-controls button:hover { border-color: var(--accent); color: var(--accent); }
+  .size-controls .hint-inline { color: var(--ink-soft); font-size: 0.8rem; }
   .container-query {
     display: grid; grid-template-columns: 1fr; gap: 0.4rem;
     padding: 0.5rem; background: var(--code-bg); border-radius: 4px;
@@ -113,10 +129,17 @@ observer.observe(document.querySelector('.card'));</code></pre>
 </div>
 
 <div class="demo">
-  <h4>Demo — grab the corner to resize</h4>
+  <h4>Demo — resize this box</h4>
+  <p style="margin:0 0 0.4rem;font-family:var(--sans);font-size:0.9rem">Use the buttons (works on phones). On desktop you can also drag the bottom-right corner.</p>
+  <div class="size-controls" id="roControls">
+    <button type="button" data-dw="-40">Width −</button>
+    <button type="button" data-dw="40">Width +</button>
+    <button type="button" data-dh="-20">Height −</button>
+    <button type="button" data-dh="20">Height +</button>
+  </div>
   <div class="resizable" id="resizable">
     <p style="margin:0 0 0.5rem">My size: <strong><span id="sizeReadout">measuring…</span></strong></p>
-    <p style="margin:0;color:var(--ink-soft);font-size:0.85rem">Drag the bottom-right corner.</p>
+    <p style="margin:0;color:var(--ink-soft);font-size:0.85rem">ResizeObserver updates this live.</p>
   </div>
 </div>
 
@@ -125,13 +148,20 @@ observer.observe(document.querySelector('.card'));</code></pre>
 <p>ResizeObserver enabled the container-query pattern years before CSS <code>@container</code> shipped. Still useful when you need JS-driven layout switches.</p>
 
 <div class="demo">
-  <h4>Demo — layout switches at 500 px</h4>
-  <p style="margin:0 0 0.6rem;font-family:var(--sans);font-size:0.9rem">Drag to resize. Layout switches to 3 columns at ≥ 500 px width.</p>
-  <div class="resizable" style="width:400px;height:auto;padding:0;background:none;border:2px dashed var(--accent)">
+  <h4>Demo — layout switches at 280 px</h4>
+  <p style="margin:0 0 0.4rem;font-family:var(--sans);font-size:0.9rem">Change the width. Layout switches to 3 columns at ≥ 280 px (low enough to try on a phone).</p>
+  <div class="size-controls" id="cqControls">
+    <button type="button" data-w="180">Narrow (180)</button>
+    <button type="button" data-w="320">Wide (320)</button>
+    <button type="button" data-dw="-40">Width −</button>
+    <button type="button" data-dw="40">Width +</button>
+  </div>
+  <div class="resizable" id="cqBox" style="width:min(320px,100%);height:auto;padding:0;background:none;border:2px dashed var(--accent)">
     <div class="container-query" id="cq">
       <div>A</div><div>B</div><div>C</div>
     </div>
   </div>
+  <p class="hint" id="cqHint">Layout: …</p>
 </div>
 
 <h2><code>MutationObserver</code> — bonus round</h2>
@@ -243,9 +273,24 @@ for (const img of images) io.observe(img);</code></pre>
   }, { root: scroller, threshold: 0.5 });
   scroller.querySelectorAll('.card').forEach(c => io.observe(c));
 
-  // ResizeObserver demo
+  // ResizeObserver demo — buttons work on mobile; CSS resize is desktop-only
   const resizable = document.getElementById('resizable');
   const readout = document.getElementById('sizeReadout');
+  const bumpSize = (el, { dw = 0, dh = 0, w } = {}) => {
+    const rect = el.getBoundingClientRect();
+    const nextW = w != null ? w : Math.max(120, Math.round(rect.width + dw));
+    const nextH = Math.max(80, Math.round(rect.height + dh));
+    el.style.width = Math.min(nextW, el.parentElement.clientWidth) + 'px';
+    if (dh) el.style.height = nextH + 'px';
+  };
+  document.getElementById('roControls').addEventListener('click', (e) => {
+    const btn = e.target.closest('button');
+    if (!btn) return;
+    bumpSize(resizable, {
+      dw: Number(btn.dataset.dw || 0),
+      dh: Number(btn.dataset.dh || 0),
+    });
+  });
   new ResizeObserver((entries) => {
     for (const e of entries) {
       const { width, height } = e.contentRect;
@@ -253,11 +298,25 @@ for (const img of images) io.observe(img);</code></pre>
     }
   }).observe(resizable);
 
-  // Container query demo
+  // Container query demo — 280px so both layouts are reachable on phones
   const cq = document.getElementById('cq');
+  const cqBox = document.getElementById('cqBox');
+  const cqHint = document.getElementById('cqHint');
+  const CQ_BREAKPOINT = 280;
+  document.getElementById('cqControls').addEventListener('click', (e) => {
+    const btn = e.target.closest('button');
+    if (!btn) return;
+    if (btn.dataset.w != null) {
+      bumpSize(cqBox, { w: Number(btn.dataset.w) });
+    } else {
+      bumpSize(cqBox, { dw: Number(btn.dataset.dw || 0) });
+    }
+  });
   new ResizeObserver((entries) => {
     for (const e of entries) {
-      cq.classList.toggle('wide', e.contentRect.width >= 500);
+      const wide = e.contentRect.width >= CQ_BREAKPOINT;
+      cq.classList.toggle('wide', wide);
+      cqHint.textContent = `Width ${Math.round(e.contentRect.width)} px → ${wide ? '3 columns' : '1 column'} (breakpoint ${CQ_BREAKPOINT} px)`;
     }
   }).observe(cq);
 </script>
