@@ -1,0 +1,335 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Lesson 05b — Structured clone, transferables, Blob &amp; object URLs</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<div class="meta">
+  <span>Lesson 05b</span>
+  <span>Complementary to Lesson 05</span>
+  <span>~10 min</span>
+</div>
+
+<div class="eyebrow">How bytes actually move between threads</div>
+<h1>Structured clone, transferables, Blob &amp; object URLs</h1>
+
+<p>Lesson 05 said "workers talk via <code>postMessage</code>" and moved on. This lesson slows down on the part that actually shapes worker architecture: <strong>what happens to your data when it crosses a thread boundary</strong>, and the two APIs the inline-worker trick quietly relied on — <code>Blob</code> and <code>URL.createObjectURL</code>.</p>
+
+<h2>Structured clone — the algorithm behind postMessage</h2>
+
+<p>JavaScript objects live in one thread's heap. Another thread cannot follow pointers into that heap, so the browser <em>copies</em> the message. The copy is made by the <strong>structured clone algorithm</strong> — a deep copy that is smarter than <code>JSON.stringify</code> but has hard limits.</p>
+
+<p>It <em>can</em> clone: plain objects, arrays, <code>Map</code>, <code>Set</code>, <code>Date</code>, <code>RegExp</code>, <code>ArrayBuffer</code>, typed arrays, <code>Blob</code>, <code>File</code>, <code>ImageData</code> — and it preserves cycles (<code>a.self = a</code> survives, which would crash <code>JSON.stringify</code>).</p>
+
+<p>It <em>cannot</em> clone: functions, DOM nodes, or anything holding live resources (a <code>WebSocket</code>, an open file handle). Those throw a <code>DataCloneError</code>. And class instances survive only as plain data — the prototype chain is dropped, so <code>instanceof</code> is false on the other side.</p>
+
+<p>You can run the algorithm directly, without a worker, via the global <code>structuredClone()</code>:</p>
+
+<pre><code>const copy = structuredClone({ when: new Date(), tags: new Set(['a']) });
+// copy.when is a real Date, copy.tags a real Set — JSON can't do that.
+
+structuredClone(() =&gt; {});      // DataCloneError
+structuredClone(document.body); // DataCloneError</code></pre>
+
+<div class="demo">
+  <h4>Demo — what survives the clone?</h4>
+  <button id="cloneOk">Clone Map + Date + cycle</button>
+  <button id="cloneClass">Clone a class instance</button>
+  <button id="cloneFn" class="danger">Clone a function</button>
+  <button id="cloneDom" class="danger">Clone a DOM node</button>
+  <div class="log" id="cloneLog">Ready.</div>
+  <div class="hint">Same algorithm <code>postMessage</code> uses. Note the class instance doesn't throw — it silently loses its prototype, which is the sneakier failure.</div>
+</div>
+
+<h2>What the copy costs</h2>
+
+<p>Structured clone is a real memory copy, and it runs <strong>synchronously on the sending thread</strong>. That's why lesson 05's callout matters: post 100 MB to a worker and you've created a long task <em>on the main thread</em>, defeating the point of the worker.</p>
+
+<div class="demo">
+  <h4>Demo — clone cost grows with size, transfer doesn't</h4>
+  <button id="clone8">Clone 8 MB</button>
+  <button id="clone64">Clone 64 MB</button>
+  <button id="clone256" class="danger">Clone 256 MB</button>
+  <button id="transfer256" class="responsive">Transfer 256 MB</button>
+  <div class="log" id="costLog">Ready.</div>
+  <div class="hint">Clone time scales linearly with bytes. Transfer is constant time — no bytes move, only ownership. Watch what happens to <code>byteLength</code> after the transfer.</div>
+</div>
+
+<h2>Transferables — moving ownership instead of bytes</h2>
+
+<p>A <em>transferable</em> object's underlying memory can be handed to the other thread without copying. The catch is strict: <strong>after the transfer, your reference is detached</strong>. The buffer still exists as a JS object, but it has zero bytes — reading it gives you nothing, writing throws.</p>
+
+<pre><code>const buf = new ArrayBuffer(256 * 1024 * 1024);
+worker.postMessage(buf, [buf]);   // 2nd arg: the transfer list
+console.log(buf.byteLength);      // 0 — detached, the worker owns it now</code></pre>
+
+<p>Think of clone as <em>photocopying a document</em> and transfer as <em>handing the original over</em>. Handing it over is instant regardless of page count, but you no longer have it.</p>
+
+<p>Transferable types: <code>ArrayBuffer</code>, <code>MessagePort</code>, <code>ImageBitmap</code>, <code>OffscreenCanvas</code>, <code>ReadableStream</code>/<code>WritableStream</code>, <code>VideoFrame</code>. Note what's <em>not</em> on the list: plain objects and strings always clone. If you have a huge string, consider encoding it to a <code>Uint8Array</code> (<code>TextEncoder</code>) and transferring the buffer.</p>
+
+<div class="callout">
+  <span class="label">Design rule</span>
+  Decide who owns the data. Pipelines where each stage <em>consumes</em> its input (decode &rarr; process &rarr; render) fit transfer perfectly. If both sides genuinely need to read the same bytes at the same time, transfer is the wrong tool — that's what the next section is for.
+</div>
+
+<h2>SharedArrayBuffer — genuinely shared memory</h2>
+
+<p>Clone copies. Transfer moves. <code>SharedArrayBuffer</code> is the third option: <strong>both threads see the same physical bytes</strong>. A write on one side is visible on the other with no message at all.</p>
+
+<pre><code>// main
+const sab = new SharedArrayBuffer(1024);
+worker.postMessage(sab);            // "cloning" a SAB just shares it
+const view = new Int32Array(sab);
+
+// worker
+const view = new Int32Array(e.data);
+Atomics.add(view, 0, 1);            // safe concurrent increment
+Atomics.notify(view, 0);            // wake a thread waiting on index 0</code></pre>
+
+<p>With real shared memory you inherit real concurrency problems — torn reads, races, the need for atomic operations. That's what <code>Atomics</code> is for: <code>Atomics.load/store/add</code> for safe access, <code>Atomics.wait/notify</code> so a <em>worker</em> can block cheaply until data arrives (never call <code>wait</code> on the main thread; it's forbidden).</p>
+
+<p>There's a security toll booth: after Spectre, browsers only enable <code>SharedArrayBuffer</code> on pages that opt into <strong>cross-origin isolation</strong> via two HTTP headers — <code>Cross-Origin-Opener-Policy: same-origin</code> and <code>Cross-Origin-Embedder-Policy: require-corp</code>. Those headers cut the page off from cross-origin resources that don't explicitly opt in, which is why SAB is reserved for the rare hard case: audio worklets, emulators, multithreaded WASM.</p>
+
+<div class="demo">
+  <h4>Demo — is SharedArrayBuffer available here?</h4>
+  <button id="sabCheck">Check this page</button>
+  <div class="log" id="sabLog">Ready.</div>
+  <div class="hint">Unless this file is served with COOP + COEP headers, expect <code>crossOriginIsolated: false</code> — a perfect illustration of the toll booth.</div>
+</div>
+
+<h2>Blob — an immutable bag of bytes</h2>
+
+<p>The inline-worker trick in lesson 05 used two APIs without explaining them. First, <code>Blob</code>:</p>
+
+<pre><code>const blob = new Blob(['hello ', 'world'], { type: 'text/plain' });
+blob.size;                 // 11
+blob.type;                 // "text/plain"
+await blob.text();         // "hello world"  (also: .arrayBuffer(), .stream())
+blob.slice(0, 5);          // new Blob, zero-copy view of the first 5 bytes</code></pre>
+
+<p>Three properties make Blobs special:</p>
+
+<ul>
+  <li><strong>Immutable.</strong> You can never change a Blob's bytes — only make new Blobs. That's what makes the next two properties safe.</li>
+  <li><strong>Not necessarily in memory.</strong> A Blob is a <em>handle</em>. The browser may keep the bytes on disk (a <code>File</code> from an <code>&lt;input&gt;</code> is exactly this — a Blob backed by a file on the user's machine). A 2 GB Blob doesn't mean 2 GB of RAM.</li>
+  <li><strong>Cheap to slice and clone.</strong> <code>slice()</code> creates a view, not a copy. And structured clone of a Blob just shares the handle — posting a Blob to a worker is O(1), unlike posting a string.</li>
+</ul>
+
+<h2>URL.createObjectURL — a URL that points into the browser</h2>
+
+<p>Second API: lots of platform machinery only accepts URLs — <code>new Worker(url)</code>, <code>&lt;img src&gt;</code>, <code>&lt;a href&gt;</code>, <code>&lt;video src&gt;</code>. <code>URL.createObjectURL(blob)</code> bridges the gap: it mints a short <code>blob:</code> URL and registers it in a browser-internal map from that URL to your Blob:</p>
+
+<pre><code>const url = URL.createObjectURL(blob);
+// "blob:null/9714b7a3-..." — an entry in the browser's blob URL store
+
+img.src = url;                 // anything that loads URLs can now load the blob
+// later:
+URL.revokeObjectURL(url);      // remove the map entry</code></pre>
+
+<p>Now the lesson 05 trick reads cleanly: build worker source as a string &rarr; wrap it in a Blob (a nameless in-memory "file") &rarr; mint a URL for it &rarr; hand that URL to <code>new Worker()</code>, which only knows how to load scripts from URLs.</p>
+
+<div class="callout">
+  <span class="label">The leak</span>
+  The URL store is a <strong>root for garbage collection</strong>: as long as the URL is registered, the Blob can never be collected, even if you dropped every JS reference. The store lives until the document is unloaded. Mint object URLs in a loop (image previews are the classic case) without revoking, and memory grows for the lifetime of the tab. Rule: <code>revokeObjectURL</code> as soon as the consumer has loaded the resource.
+</div>
+
+<div class="demo">
+  <h4>Demo — mint, use, revoke</h4>
+  <button id="mintUrl">Create Blob + object URL</button>
+  <button id="useUrl">Load it into an &lt;img&gt;</button>
+  <button id="revokeUrl" class="danger">Revoke, then try loading again</button>
+  <div class="log" id="urlLog">Ready.</div>
+  <div id="urlImgSlot" style="margin-top:0.6rem;"></div>
+  <div class="hint">After revoking, the same URL string still exists in your JS variable — but the browser's map entry is gone, so loading it fails.</div>
+</div>
+
+<h2>Choosing the mechanism</h2>
+
+<table class="compact">
+  <thead><tr><th>Situation</th><th>Reach for</th><th>Why</th></tr></thead>
+  <tbody>
+    <tr><td>Small/medium structured data (&lt; ~1 MB)</td><td>Plain <code>postMessage</code> (clone)</td><td>Simple, fast enough; copy cost is negligible</td></tr>
+    <tr><td>Large binary the receiver will own</td><td>Transferable <code>ArrayBuffer</code></td><td>Zero-copy; sender detaches</td></tr>
+    <tr><td>Large data both sides only need to <em>read</em></td><td><code>Blob</code> via <code>postMessage</code></td><td>Clone of a Blob shares the handle — no byte copy</td></tr>
+    <tr><td>High-frequency shared read/write state</td><td><code>SharedArrayBuffer</code> + <code>Atomics</code></td><td>No messages at all; requires COOP/COEP</td></tr>
+    <tr><td>Feed bytes to URL-consuming machinery (img, worker, download)</td><td><code>Blob</code> + <code>createObjectURL</code></td><td>Bridges bytes to the URL world; remember to revoke</td></tr>
+  </tbody>
+</table>
+
+<h2>Check your recall</h2>
+
+<div class="quiz">
+  <div class="q-eyebrow">Question 1 of 4</div>
+  <p class="q-prompt">You post a 200 MB <code>ArrayBuffer</code> to a worker with plain <code>postMessage(buf)</code>. Where does the cost land, and on which thread?</p>
+  <input type="text" placeholder="Your answer…" autocomplete="off">
+  <button class="reveal-btn">Reveal answer</button>
+  <div class="answer"><strong>Answer:</strong> Structured clone deep-copies the 200 MB synchronously on the <em>sending</em> thread — the main thread — before the message is queued. You've created a long task on exactly the thread you were trying to protect. Fix: <code>postMessage(buf, [buf])</code> to transfer ownership in constant time.</div>
+</div>
+
+<div class="quiz">
+  <div class="q-eyebrow">Question 2 of 4</div>
+  <p class="q-prompt">After <code>worker.postMessage(buf, [buf])</code>, what is <code>buf.byteLength</code> on the main thread, and what happens if you write to a view of it?</p>
+  <input type="text" placeholder="Your answer…" autocomplete="off">
+  <button class="reveal-btn">Reveal answer</button>
+  <div class="answer"><strong>Answer:</strong> <code>0</code> — the buffer is detached; the worker owns the memory now. Constructing or using a typed-array view over a detached buffer throws a <code>TypeError</code>. Transfer is a hand-off, not a share.</div>
+</div>
+
+<div class="quiz">
+  <div class="q-eyebrow">Question 3 of 4</div>
+  <p class="q-prompt">Why does <code>SharedArrayBuffer</code> require the COOP and COEP headers?</p>
+  <input type="text" placeholder="Your answer…" autocomplete="off">
+  <button class="reveal-btn">Reveal answer</button>
+  <div class="answer"><strong>Answer:</strong> Shared memory plus <code>Atomics.wait</code> lets you build high-resolution timers, which make Spectre-class speculative-execution attacks practical — reading memory of cross-origin content in your process. COOP+COEP guarantee the process contains no non-consenting cross-origin data, so the browser can safely re-enable SAB.</div>
+</div>
+
+<div class="quiz">
+  <div class="q-eyebrow">Question 4 of 4</div>
+  <p class="q-prompt">A photo-upload page shows previews with <code>img.src = URL.createObjectURL(file)</code> for each selected file. Memory climbs with every batch and never comes back. What's the bug?</p>
+  <input type="text" placeholder="Your answer…" autocomplete="off">
+  <button class="reveal-btn">Reveal answer</button>
+  <div class="answer"><strong>Answer:</strong> Nobody calls <code>URL.revokeObjectURL</code>. Each object URL is an entry in the document-lifetime blob URL store, and that entry roots the Blob against garbage collection even after the <code>&lt;img&gt;</code> is gone. Revoke each URL once its image has loaded (e.g. in the <code>load</code> handler).</div>
+</div>
+
+<div class="lesson-footer">
+  <div class="primary-source">
+    <strong>Primary source for this lesson:</strong> <a href="https://developer.mozilla.org/en-US/docs/Web/API/Web_Workers_API/Structured_clone_algorithm">MDN — Structured clone algorithm</a>, <a href="https://developer.mozilla.org/en-US/docs/Web/API/Web_Workers_API/Transferable_objects">MDN — Transferable objects</a>, <a href="https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/SharedArrayBuffer">MDN — SharedArrayBuffer</a>, <a href="https://developer.mozilla.org/en-US/docs/Web/API/URL/createObjectURL_static">MDN — URL.createObjectURL</a>, and <a href="https://web.dev/articles/coop-coep">web.dev — Making your website cross-origin isolated</a>.
+  </div>
+  <div>
+    <strong>Next up:</strong> Lesson 06 — <em>Observer APIs</em>. Reacting to layout without polling: <code>IntersectionObserver</code> for visibility, <code>ResizeObserver</code> for size, <code>MutationObserver</code> for DOM.
+  </div>
+</div>
+
+<script>
+  const mkLog = (id) => {
+    const el = document.getElementById(id);
+    return (m) => { el.textContent += '\n' + m; el.scrollTop = el.scrollHeight; };
+  };
+
+  // --- Demo 1: what survives the clone ---
+  {
+    const log = mkLog('cloneLog');
+
+    document.getElementById('cloneOk').addEventListener('click', () => {
+      const original = { when: new Date(), tags: new Map([['a', 1]]) };
+      original.self = original; // a cycle — JSON.stringify would throw
+      const copy = structuredClone(original);
+      log(`✓ Date survives: ${copy.when instanceof Date}`);
+      log(`✓ Map survives: ${copy.tags instanceof Map} (size ${copy.tags.size})`);
+      log(`✓ cycle survives: ${copy.self === copy}`);
+    });
+
+    class Vector { constructor(x, y) { this.x = x; this.y = y; } length() { return Math.hypot(this.x, this.y); } }
+    document.getElementById('cloneClass').addEventListener('click', () => {
+      const copy = structuredClone(new Vector(3, 4));
+      log(`⚠ no error, but: data kept {x:${copy.x}, y:${copy.y}}, instanceof Vector: ${copy instanceof Vector}`);
+      log(`⚠ copy.length is ${typeof copy.length} — the prototype (and its methods) was dropped`);
+    });
+
+    document.getElementById('cloneFn').addEventListener('click', () => {
+      try { structuredClone(() => {}); } catch (err) { log(`✗ ${err.name}: ${err.message}`); }
+    });
+
+    document.getElementById('cloneDom').addEventListener('click', () => {
+      try { structuredClone(document.body); } catch (err) { log(`✗ ${err.name}: ${err.message}`); }
+    });
+  }
+
+  // --- Demo 2: clone cost vs transfer cost ---
+  {
+    const log = mkLog('costLog');
+
+    const makeBuffer = (mb) => {
+      const buf = new ArrayBuffer(mb * 1024 * 1024);
+      new Uint32Array(buf).fill(0xdeadbeef); // commit the pages so the copy is honest
+      return buf;
+    };
+
+    const cloneRun = (mb) => () => {
+      const buf = makeBuffer(mb);
+      const t0 = performance.now();
+      structuredClone(buf); // same algorithm postMessage uses, minus the queueing
+      log(`clone    ${String(mb).padStart(3)} MB: ${(performance.now() - t0).toFixed(1)} ms of blocked thread`);
+    };
+
+    document.getElementById('clone8').addEventListener('click', cloneRun(8));
+    document.getElementById('clone64').addEventListener('click', cloneRun(64));
+    document.getElementById('clone256').addEventListener('click', cloneRun(256));
+
+    document.getElementById('transfer256').addEventListener('click', () => {
+      const buf = makeBuffer(256);
+      const t0 = performance.now();
+      const moved = structuredClone(buf, { transfer: [buf] });
+      const ms = (performance.now() - t0).toFixed(1);
+      log(`transfer 256 MB: ${ms} ms — sender's byteLength is now ${buf.byteLength} (detached), receiver got ${(moved.byteLength / 1048576).toFixed(0)} MB`);
+    });
+  }
+
+  // --- Demo 3: SharedArrayBuffer availability ---
+  {
+    const log = mkLog('sabLog');
+    document.getElementById('sabCheck').addEventListener('click', () => {
+      log(`crossOriginIsolated: ${self.crossOriginIsolated}`);
+      log(`typeof SharedArrayBuffer: ${typeof SharedArrayBuffer}`);
+      if (typeof SharedArrayBuffer === 'function') {
+        try {
+          const sab = new SharedArrayBuffer(8);
+          Atomics.add(new Int32Array(sab), 0, 1);
+          log('✓ constructed a SAB and did an atomic add — this page is cross-origin isolated');
+        } catch (err) { log(`✗ ${err.name}: ${err.message}`); }
+      } else {
+        log('✗ not available — serve this page with COOP: same-origin + COEP: require-corp to unlock it');
+      }
+    });
+  }
+
+  // --- Demo 4: object URL lifecycle ---
+  {
+    const log = mkLog('urlLog');
+    const slot = document.getElementById('urlImgSlot');
+    let objectUrl = null;
+
+    // A tiny SVG so the demo has something visible to load.
+    const makeBlob = () => new Blob(
+      ['<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40">',
+       '<rect width="120" height="40" rx="6" fill="#a8321a"/>',
+       '<text x="60" y="25" font-family="sans-serif" font-size="13" fill="#fff" text-anchor="middle">from a Blob</text>',
+       '</svg>'],
+      { type: 'image/svg+xml' }
+    );
+
+    document.getElementById('mintUrl').addEventListener('click', () => {
+      const blob = makeBlob();
+      objectUrl = URL.createObjectURL(blob);
+      log(`✓ Blob: ${blob.size} bytes, type ${blob.type}`);
+      log(`✓ minted: ${objectUrl}`);
+      log('  (that URL is now an entry in the browser\'s blob URL store, rooting the Blob)');
+    });
+
+    const loadInto = () => {
+      if (!objectUrl) { log('✗ mint a URL first'); return; }
+      slot.innerHTML = '';
+      const img = new Image();
+      img.addEventListener('load', () => log('✓ <img> loaded from the blob: URL'));
+      img.addEventListener('error', () => log('✗ <img> failed to load — the URL was revoked, the store entry is gone'));
+      img.src = objectUrl;
+      slot.appendChild(img);
+    };
+
+    document.getElementById('useUrl').addEventListener('click', loadInto);
+
+    document.getElementById('revokeUrl').addEventListener('click', () => {
+      if (!objectUrl) { log('✗ mint a URL first'); return; }
+      URL.revokeObjectURL(objectUrl);
+      log(`▸ revoked ${objectUrl.slice(0, 40)}… — the string still exists in JS, the mapping doesn't`);
+      loadInto();
+    });
+  }
+</script>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

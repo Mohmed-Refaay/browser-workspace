@@ -1,0 +1,385 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Lesson 08 — Headers: the browser's instruction set</title>
+<link rel="stylesheet" href="../assets/style.css">
+<style>
+  /* Only visuals unique to this lesson. Shared components live in style.css. */
+  .wire {
+    font-family: var(--mono);
+    font-size: 0.8rem;
+    background: var(--code-bg);
+    border-radius: 6px;
+    padding: 0.9rem 1rem;
+    margin: 1rem 0;
+    line-height: 1.55;
+    overflow-x: auto;
+  }
+  .wire .head { color: var(--accent); }
+  .wire .body-part { color: var(--ink-soft); }
+  .wire .divider {
+    display: block;
+    border-top: 1px dashed var(--rule);
+    margin: 0.5rem 0;
+    padding-top: 0.4rem;
+    font-style: italic;
+    color: var(--ink-soft);
+    font-family: var(--sans);
+    font-size: 0.75rem;
+  }
+  .knobs {
+    font-family: var(--sans);
+    font-size: 0.85rem;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+    align-items: center;
+    margin: 0.5rem 0;
+  }
+  .knobs label { display: inline-flex; gap: 0.3rem; align-items: center; }
+  .knobs input[type="number"] {
+    width: 6rem;
+    font-family: var(--mono);
+    font-size: 0.8rem;
+    padding: 0.25rem 0.4rem;
+    border: 1px solid var(--rule);
+    border-radius: 4px;
+    background: var(--code-bg);
+    color: var(--ink);
+  }
+  .verdict {
+    font-family: var(--sans);
+    font-size: 0.9rem;
+    border-radius: 4px;
+    padding: 0.6rem 0.8rem;
+    margin-top: 0.6rem;
+    border-left: 3px solid var(--rule);
+    background: var(--code-bg);
+  }
+  .verdict.good { border-left-color: var(--success); }
+  .verdict.bad { border-left-color: var(--accent); }
+</style>
+</head>
+<body>
+
+<div class="meta">
+  <span>Lesson 08</span>
+  <span>Delivery &amp; policy</span>
+  <span>~10 min</span>
+</div>
+
+<div class="eyebrow">Start of the headers track</div>
+<h1>Headers: the browser's instruction set</h1>
+
+<p>Every lesson so far has treated a resource as bytes that simply <em>arrive</em>. But before the first byte of the body is parsed, the browser has already read a block of metadata and made decisions that your JavaScript can never undo: is this a script or a download, may it run, may it be cached, may another origin read it, may it use the camera.</p>
+
+<p>That metadata is the <strong>headers</strong>. This lesson establishes the mental model and the everyday headers; the next four lessons in this track go deep on origins and CORS (09), cross-origin isolation and <code>SharedArrayBuffer</code> (10), security policy (11), and performance (12).</p>
+
+<h2>Why policy lives up here and not in your HTML</h2>
+
+<p>An HTTP response is a head and a body, separated by a blank line:</p>
+
+<div class="wire">
+<span class="head">HTTP/1.1 200 OK</span><br>
+<span class="head">Content-Type: text/html; charset=utf-8</span><br>
+<span class="head">Content-Encoding: br</span><br>
+<span class="head">Cache-Control: no-cache</span><br>
+<span class="head">Content-Security-Policy: default-src 'self'</span><br>
+<span class="divider">— blank line: everything above is policy, everything below is content —</span>
+<span class="body-part">&lt;!doctype html&gt;&lt;html&gt;…</span>
+</div>
+
+<p>Three properties fall out of that layout, and together they explain the whole design:</p>
+
+<ul>
+  <li><strong>Headers arrive first.</strong> The browser must decide what a resource <em>is</em> before it can parse it. "Run this as JavaScript" versus "offer it as a download" is not a decision you can defer until you've read the file.</li>
+  <li><strong>Headers belong to the resource, not the page.</strong> Your HTML can't say anything about the caching or CORS rules of an image on a CDN. Only the response carrying that image can.</li>
+  <li><strong>Content can't forge them.</strong> If an attacker gets user-generated text into your page, they can inject markup — but they cannot inject a header. That asymmetry is exactly why security policy is expressed here.</li>
+</ul>
+
+<p><code>&lt;meta http-equiv&gt;</code> is a narrow escape hatch, and knowing its limits is a genuine interview differentiator. It works for <code>Content-Security-Policy</code>, <code>refresh</code>, and the charset. It does <strong>not</strong> work for <code>Strict-Transport-Security</code>, <code>X-Frame-Options</code>, <code>Cache-Control</code>, or the isolation headers from lesson 10 — those must be real headers, because the browser needs them before or independently of parsing.</p>
+
+<div class="callout">
+  <span class="label">The design-review consequence</span>
+  Headers are set by the server, the framework, the CDN, or a reverse proxy — usually not by the code in your pull request. A surprising share of front-end performance and security work is really "who owns the CDN config, and what does it override?" If you can't answer that for your app, you can't ship most of this track.
+</div>
+
+<h2><code>Content-Type</code> — the header that outranks your bytes</h2>
+
+<p>Nothing about a file's <em>content</em> tells the browser what it is. Not the extension (the URL is opaque), not the leading bytes. Only <code>Content-Type</code> does. Serve a perfectly valid JavaScript file as <code>text/plain</code> and a module import fails; serve a PNG as <code>text/html</code> and you've potentially created an XSS hole on your own domain.</p>
+
+<p>Historically browsers <em>sniffed</em> — guessed the type from the bytes when the header looked wrong — which attackers exploited by uploading a "JPEG" that was really HTML. <code>X-Content-Type-Options: nosniff</code> turns sniffing off and makes the declared type binding. It is one of the cheapest security headers you can ship, and modern browsers already refuse to execute scripts and stylesheets with the wrong type regardless.</p>
+
+<div class="demo">
+  <h4>Demo — the declared type wins over the actual bytes</h4>
+  <p class="hint" style="margin-top:0">Both buttons build the <em>same</em> SVG bytes into a Blob (lesson 05b) and load the object URL into an <code>&lt;img&gt;</code>. The only difference is the <code>type</code> given to the Blob constructor, which becomes the <code>Content-Type</code> of the <code>blob:</code> response.</p>
+  <button id="typeRight" class="responsive">Load with type: image/svg+xml</button>
+  <button id="typeWrong" class="danger">Load same bytes with type: text/plain</button>
+  <div class="log" id="typeLog">Ready.</div>
+  <div id="typeSlot" style="margin-top:0.6rem;min-height:44px"></div>
+  <div class="hint">Identical bytes, opposite outcomes. This is the whole argument for <code>nosniff</code>: make the declaration authoritative, then get the declaration right.</div>
+</div>
+
+<h2>The everyday headers</h2>
+
+<table class="compact">
+  <thead><tr><th>Header</th><th>What it decides</th><th>Where it bites</th></tr></thead>
+  <tbody>
+    <tr><td><code>Content-Type</code></td><td>How to interpret the bytes, plus charset</td><td>Wrong type → script won't execute, or an XSS vector</td></tr>
+    <tr><td><code>Content-Encoding</code></td><td>Compression applied to the body (<code>gzip</code>, <code>br</code>, <code>zstd</code>)</td><td>Missing on text assets is the most common free win on the web</td></tr>
+    <tr><td><code>Content-Length</code></td><td>Body size in bytes</td><td>Absent with streaming/chunked responses — progress bars can't assume it</td></tr>
+    <tr><td><code>Content-Disposition</code></td><td><code>inline</code> (render) vs <code>attachment</code> (download, with filename)</td><td>The correct way to force a download; beats the <code>&lt;a download&gt;</code> attribute cross-origin</td></tr>
+    <tr><td><code>Cache-Control</code></td><td>Who may store the response, and for how long</td><td>Covered below — the highest-leverage header on this list</td></tr>
+    <tr><td><code>ETag</code> / <code>Last-Modified</code></td><td>A version tag enabling cheap revalidation</td><td>Turns a re-download into an empty <code>304</code></td></tr>
+    <tr><td><code>Vary</code></td><td>Which <em>request</em> headers are part of the cache key</td><td>Get it wrong and you either poison caches or destroy hit rate</td></tr>
+  </tbody>
+</table>
+
+<p>Note that <code>Content-Encoding</code> is about compression, not about character sets — the charset rides along in <code>Content-Type</code>. And compression is negotiated: the browser advertises <code>Accept-Encoding: gzip, br, zstd</code> and the server picks one, which is why <code>Vary: Accept-Encoding</code> belongs on every compressed response.</p>
+
+<h2>Caching: freshness, then revalidation</h2>
+
+<p>The browser's HTTP cache asks two questions in order.</p>
+
+<p><strong>Is the stored copy still fresh?</strong> Freshness comes from <code>Cache-Control: max-age=N</code> — the response may be reused without asking the server for <code>N</code> seconds. A fresh hit costs zero network. This is the only outcome that is genuinely free.</p>
+
+<p><strong>If it's stale, can I revalidate cheaply?</strong> The browser re-requests with <code>If-None-Match: &lt;etag&gt;</code>. If nothing changed, the server answers <code>304 Not Modified</code> with no body. Cheap, but still a full round trip — on a slow mobile connection that's 200 ms you didn't have to spend.</p>
+
+<p>The directives worth memorising, because their names lie:</p>
+
+<ul>
+  <li><code>no-cache</code> does <em>not</em> mean "don't cache". It means "store it, but revalidate every time before reuse." Correct for HTML.</li>
+  <li><code>no-store</code> is the one that means don't cache. For genuinely sensitive responses.</li>
+  <li><code>max-age=31536000, immutable</code> — a year, and don't even revalidate on reload. Only safe when the URL contains a content hash, because the promise you're making is "this URL's bytes will never change."</li>
+  <li><code>stale-while-revalidate=N</code> — serve the stale copy instantly and refresh in the background. Latency of a cache hit with the freshness of a network fetch.</li>
+  <li><code>private</code> vs <code>public</code> — whether shared caches (CDNs, proxies) may store it. Per-user responses must be <code>private</code>.</li>
+</ul>
+
+<p>Which gives the standard two-tier strategy for any modern build: <strong>hashed asset URLs get a year and <code>immutable</code>; the HTML entry point gets <code>no-cache</code>.</strong> The HTML is revalidated on every navigation and is what points at the new hashes, so a deploy propagates instantly while every asset stays permanently cached.</p>
+
+<div class="demo">
+  <h4>Demo — freshness calculator</h4>
+  <p class="hint" style="margin-top:0">Set what the server said and how long ago the response was stored, then see what the browser does on the next request for that URL.</p>
+  <div class="knobs">
+    <label>Cache-Control:
+      <select id="ccSelect">
+        <option value="max-age=300">max-age=300</option>
+        <option value="max-age=31536000, immutable">max-age=31536000, immutable</option>
+        <option value="no-cache">no-cache</option>
+        <option value="no-store">no-store</option>
+        <option value="max-age=60, stale-while-revalidate=600">max-age=60, stale-while-revalidate=600</option>
+        <option value="">(no Cache-Control at all)</option>
+      </select>
+    </label>
+    <label>Stored <input type="number" id="ageInput" value="120" min="0" step="10"> seconds ago</label>
+    <label><input type="checkbox" id="hasEtag" checked> response had an <code>ETag</code></label>
+  </div>
+  <button id="evalCache">What does the browser do?</button>
+  <div id="cacheVerdict" class="verdict">Pick a combination and hit the button.</div>
+  <div class="hint">The "(no Cache-Control at all)" case is the sneaky one — the absence of the header does not mean "don't cache".</div>
+</div>
+
+<h2><code>Vary</code>: the header that defines identity</h2>
+
+<p>A cache is a map, and <code>Vary</code> decides the key. By default the key is just the URL. <code>Vary: Accept-Encoding</code> makes it "URL + which compression the client asked for", so a Brotli client never receives the gzip entry.</p>
+
+<p>Two failure modes, and both show up in real incidents:</p>
+
+<p><strong>Omitting a <code>Vary</code> you needed</strong> is cache poisoning. If your server returns different HTML depending on <code>Accept-Language</code> or an auth cookie but doesn't declare it, a shared cache will happily serve one user's variant to another. This is how "I logged in and saw someone else's name" bugs happen.</p>
+
+<p><strong>Adding a <code>Vary</code> you didn't need</strong> destroys hit rate. <code>Vary: User-Agent</code> is the classic: there are effectively unbounded UA strings, so you've turned one cache entry into thousands and your CDN hit ratio collapses. If you must branch on device, branch on a client hint with few values (lesson 12), not the raw UA.</p>
+
+<div class="demo">
+  <h4>Demo — how <code>Vary</code> multiplies your cache entries</h4>
+  <p class="hint" style="margin-top:0">One URL, four incoming requests differing only in request headers. Toggle what the response varies on and watch how many distinct entries the cache has to store.</p>
+  <div class="knobs">
+    <label><input type="checkbox" class="varyBox" value="Accept-Encoding" checked> Accept-Encoding</label>
+    <label><input type="checkbox" class="varyBox" value="Accept-Language"> Accept-Language</label>
+    <label><input type="checkbox" class="varyBox" value="User-Agent"> User-Agent</label>
+  </div>
+  <div class="log" id="varyLog">Toggle a checkbox.</div>
+  <div class="hint">Every extra dimension multiplies. The goal is the smallest key that is still correct.</div>
+</div>
+
+<h2>Check your recall</h2>
+
+<div class="quiz">
+  <div class="q-eyebrow">Question 1 of 4</div>
+  <p class="q-prompt">Why can't a page set <code>Strict-Transport-Security</code> or <code>Cross-Origin-Opener-Policy</code> with a <code>&lt;meta http-equiv&gt;</code> tag, when it <em>can</em> set <code>Content-Security-Policy</code> that way?</p>
+  <input type="text" placeholder="Your answer…" autocomplete="off">
+  <button class="reveal-btn">Reveal answer</button>
+  <div class="answer"><strong>Answer:</strong> A <code>&lt;meta&gt;</code> tag is only seen once the browser is already parsing the HTML — which means the connection was already made and the document was already placed in a browsing context group. HSTS has to be known before the request is sent, and COOP has to be known when the document is created, so neither can be expressed in content. CSP works because it mainly governs things loaded <em>after</em> parsing begins (though a header is still better: it also covers the resources found before the meta tag).</div>
+</div>
+
+<div class="quiz">
+  <div class="q-eyebrow">Question 2 of 4</div>
+  <p class="q-prompt">Your build emits <code>app.4f2a9c.js</code> and <code>index.html</code>. What <code>Cache-Control</code> goes on each, and what breaks if you swap them?</p>
+  <input type="text" placeholder="Your answer…" autocomplete="off">
+  <button class="reveal-btn">Reveal answer</button>
+  <div class="answer"><strong>Answer:</strong> The hashed JS gets <code>max-age=31536000, immutable</code>; the HTML gets <code>no-cache</code>. Swap them and you get the two classic deploy bugs: users pinned to a year-old <code>index.html</code> that references deleted asset hashes, and a revalidation round trip on every asset for no benefit, since a hashed URL's bytes can't change by definition.</div>
+</div>
+
+<div class="quiz">
+  <div class="q-eyebrow">Question 3 of 4</div>
+  <p class="q-prompt">A CDN reports its cache hit ratio dropped from 94% to 11% after a release. The only change was adding <code>Vary: User-Agent</code> to serve slightly different markup to mobile. Explain the mechanism, and propose a fix.</p>
+  <input type="text" placeholder="Your answer…" autocomplete="off">
+  <button class="reveal-btn">Reveal answer</button>
+  <div class="answer"><strong>Answer:</strong> <code>Vary</code> adds the named request header to the cache key. User-Agent strings are effectively unique per browser build, OS version, and device, so one cacheable URL fragmented into thousands of near-identical entries, each cold. Fix: don't branch the response on UA. Either send one responsive document, or branch on a low-cardinality client hint such as <code>Sec-CH-UA-Mobile</code> (two values) and vary on that instead.</div>
+</div>
+
+<div class="quiz">
+  <div class="q-eyebrow">Question 4 of 4</div>
+  <p class="q-prompt">What is the practical difference between <code>Cache-Control: no-cache</code> and <code>no-store</code>, and which one do you want on an authenticated dashboard's HTML?</p>
+  <input type="text" placeholder="Your answer…" autocomplete="off">
+  <button class="reveal-btn">Reveal answer</button>
+  <div class="answer"><strong>Answer:</strong> <code>no-cache</code> stores the response but forces revalidation before every reuse — so you still get cheap <code>304</code>s. <code>no-store</code> forbids writing it to disk at all. For an authenticated dashboard's HTML you generally want <code>no-store</code> (or at minimum <code>private, no-cache</code>) so a shared machine's disk cache doesn't retain personal data, and you must never mark it <code>public</code>, or a CDN may serve one user's page to another.</div>
+</div>
+
+<div class="lesson-footer">
+  <div class="primary-source">
+    <strong>Primary source for this lesson:</strong>
+    <a href="https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers">MDN — HTTP headers</a>,
+    <a href="https://web.dev/articles/http-cache">web.dev — Prevent unnecessary network requests with the HTTP Cache</a>,
+    <a href="https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Cache-Control">MDN — Cache-Control</a>,
+    and <a href="https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/X-Content-Type-Options">MDN — X-Content-Type-Options</a>.
+  </div>
+  <div>
+    <strong>Next up:</strong> Lesson 09 — <em>Origins, CORS &amp; credentials</em>. What an origin actually is, why the same-origin policy exists, when a preflight fires, and why <code>Vary: Origin</code> is the bug that keeps coming back.
+  </div>
+  <div class="ask-teacher">
+    Stuck on any of this? Ask me directly — I'm your teacher for this workspace. Even "why does this matter" counts.
+  </div>
+</div>
+
+<script>
+  // --- Demo 1: declared Content-Type beats the actual bytes ---
+  {
+    const log = (m) => {
+      const el = document.getElementById('typeLog');
+      el.textContent += '\n' + m; el.scrollTop = el.scrollHeight;
+    };
+    const slot = document.getElementById('typeSlot');
+
+    const svgBytes = [
+      '<svg xmlns="http://www.w3.org/2000/svg" width="140" height="40">',
+      '<rect width="140" height="40" rx="6" fill="#2f6b2f"/>',
+      '<text x="70" y="25" font-family="sans-serif" font-size="12" fill="#fff" text-anchor="middle">rendered as SVG</text>',
+      '</svg>'
+    ];
+
+    const attempt = (mime) => {
+      slot.innerHTML = '';
+      // Identical bytes both times — only the Blob's type differs.
+      const blob = new Blob(svgBytes, { type: mime });
+      const url = URL.createObjectURL(blob);
+      const img = new Image();
+      img.addEventListener('load', () => {
+        log(`✓ type "${mime}" → <img> decoded it`);
+        URL.revokeObjectURL(url); // lesson 05b: revoke once the consumer has it
+      });
+      img.addEventListener('error', () => {
+        log(`✗ type "${mime}" → <img> refused it, even though the bytes are valid SVG`);
+        URL.revokeObjectURL(url);
+      });
+      img.src = url;
+      slot.appendChild(img);
+    };
+
+    document.getElementById('typeRight').addEventListener('click', () => attempt('image/svg+xml'));
+    document.getElementById('typeWrong').addEventListener('click', () => attempt('text/plain'));
+  }
+
+  // --- Demo 2: freshness calculator ---
+  {
+    const out = document.getElementById('cacheVerdict');
+
+    const parse = (cc) => {
+      const parts = cc.split(',').map(s => s.trim()).filter(Boolean);
+      const directives = new Set(parts.map(p => p.split('=')[0]));
+      const num = (name) => {
+        const hit = parts.find(p => p.startsWith(name + '='));
+        return hit ? Number(hit.split('=')[1]) : null;
+      };
+      return { directives, maxAge: num('max-age'), swr: num('stale-while-revalidate') };
+    };
+
+    document.getElementById('evalCache').addEventListener('click', () => {
+      const cc = document.getElementById('ccSelect').value;
+      const age = Number(document.getElementById('ageInput').value);
+      const etag = document.getElementById('hasEtag').checked;
+      const { directives, maxAge, swr } = parse(cc);
+
+      let cls = 'good', text;
+
+      if (directives.has('no-store')) {
+        cls = 'bad';
+        text = 'Nothing was stored, so this is a full network fetch every time. Correct only for genuinely sensitive responses — you are paying full latency on every request.';
+      } else if (directives.has('no-cache')) {
+        text = etag
+          ? `Stored, but must revalidate. The browser sends If-None-Match and most likely gets back an empty 304 — one round trip, no body. This is the right setting for HTML.`
+          : `Stored, but must revalidate — and with no ETag there is nothing to revalidate with, so the server re-sends the whole body. Add an ETag.`;
+        if (!etag) cls = 'bad';
+      } else if (maxAge === null) {
+        cls = 'bad';
+        text = 'No explicit policy. The browser falls back to heuristic freshness (typically a fraction of the time since Last-Modified), so behaviour varies by browser and by resource. Never leave this to chance on an asset you care about.';
+      } else if (age < maxAge) {
+        const left = maxAge - age;
+        text = `Fresh for another ${left.toLocaleString()} s. Served straight from cache — zero network, zero latency.`
+          + (directives.has('immutable') ? ' And because it is marked immutable, even a reload will not trigger a revalidation.' : '');
+      } else if (swr !== null && age < maxAge + swr) {
+        text = `Stale, but inside the stale-while-revalidate window (${(maxAge + swr - age).toLocaleString()} s left). The user gets the stale copy instantly and the browser refreshes it in the background. Best of both.`;
+      } else {
+        cls = etag ? 'good' : 'bad';
+        text = etag
+          ? 'Stale. The browser revalidates with If-None-Match: a round trip, but likely a bodyless 304. Cheap, not free.'
+          : 'Stale with no validator. Full re-download of the entire body, even if not a byte changed.';
+      }
+
+      out.className = 'verdict ' + cls;
+      out.textContent = text;
+    });
+  }
+
+  // --- Demo 3: Vary as a cache-key multiplier ---
+  {
+    const log = document.getElementById('varyLog');
+    const url = 'https://example.com/app.js';
+
+    // Four realistic inbound requests for the same URL.
+    const requests = [
+      { 'Accept-Encoding': 'br',   'Accept-Language': 'en-US', 'User-Agent': 'Chrome/120 macOS' },
+      { 'Accept-Encoding': 'br',   'Accept-Language': 'ar-EG', 'User-Agent': 'Chrome/120 macOS' },
+      { 'Accept-Encoding': 'gzip', 'Accept-Language': 'en-US', 'User-Agent': 'Safari/17 iOS'    },
+      { 'Accept-Encoding': 'br',   'Accept-Language': 'en-US', 'User-Agent': 'Chrome/121 Win'   }
+    ];
+
+    const render = () => {
+      const on = [...document.querySelectorAll('.varyBox')]
+        .filter(b => b.checked).map(b => b.value);
+
+      const keys = requests.map(r => url + on.map(h => ` | ${h}=${r[h]}`).join(''));
+      const distinct = new Set(keys);
+
+      const lines = [
+        `Vary: ${on.length ? on.join(', ') : '(none)'}`,
+        '',
+        ...keys.map((k, i) => `req ${i + 1} → ${k}`),
+        '',
+        `${requests.length} requests → ${distinct.size} cache entr${distinct.size === 1 ? 'y' : 'ies'}`,
+        distinct.size === 1
+          ? '✓ one entry serves everyone'
+          : `⚠ hit ratio drops toward ${Math.round(100 / distinct.size)}% for a cold cache`
+      ];
+      log.textContent = lines.join('\n');
+    };
+
+    document.querySelectorAll('.varyBox').forEach(b => b.addEventListener('change', render));
+    render();
+  }
+</script>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

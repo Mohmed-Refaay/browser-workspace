@@ -1,0 +1,429 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Lesson 09 — Origins, CORS &amp; credentials</title>
+<link rel="stylesheet" href="../assets/style.css">
+<style>
+  /* Only visuals unique to this lesson. Shared components live in style.css. */
+  .wire {
+    font-family: var(--mono);
+    font-size: 0.78rem;
+    background: var(--code-bg);
+    border-radius: 6px;
+    padding: 0.8rem 0.9rem;
+    margin: 0.6rem 0 0;
+    line-height: 1.55;
+    overflow-x: auto;
+    white-space: pre-wrap;
+  }
+  .tuple {
+    display: flex;
+    gap: 0.4rem;
+    flex-wrap: wrap;
+    font-family: var(--mono);
+    font-size: 0.85rem;
+    margin: 0.6rem 0;
+  }
+  .tuple span {
+    padding: 0.25rem 0.55rem;
+    border-radius: 4px;
+    background: var(--code-bg);
+    border: 1px solid var(--rule);
+  }
+  .tuple span.part { border-color: var(--accent); color: var(--accent); }
+  .knobs {
+    font-family: var(--sans);
+    font-size: 0.85rem;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.8rem;
+    align-items: center;
+    margin: 0.5rem 0;
+  }
+  .knobs label { display: inline-flex; gap: 0.35rem; align-items: center; }
+  .knobs input[type="text"], .knobs select {
+    font-family: var(--mono);
+    font-size: 0.8rem;
+    padding: 0.3rem 0.45rem;
+    border: 1px solid var(--rule);
+    border-radius: 4px;
+    background: var(--code-bg);
+    color: var(--ink);
+  }
+  .knobs input[type="text"] { min-width: 15rem; flex: 1; }
+  .verdict {
+    font-family: var(--sans);
+    font-size: 0.9rem;
+    border-radius: 4px;
+    padding: 0.6rem 0.8rem;
+    margin-top: 0.6rem;
+    border-left: 3px solid var(--rule);
+    background: var(--code-bg);
+  }
+  .verdict.good { border-left-color: var(--success); }
+  .verdict.bad { border-left-color: var(--accent); }
+</style>
+</head>
+<body>
+
+<div class="meta">
+  <span>Lesson 09</span>
+  <span>Headers track, 2 of 5</span>
+  <span>~11 min</span>
+</div>
+
+<div class="eyebrow">The boundary everything else is built on</div>
+<h1>Origins, CORS &amp; credentials</h1>
+
+<p>Lesson 08 established that headers are policy. This lesson covers the policy that matters most, because every other web security mechanism is defined in terms of it: the <strong>origin</strong>. Get this one solid and lesson 10's isolation headers stop being arbitrary incantations.</p>
+
+<h2>What an origin actually is</h2>
+
+<p>An origin is a tuple of exactly three things — <strong>scheme, host, port</strong>. Not the path. Not the query. Not the user. Change any one of the three and it is a different origin, with no partial credit:</p>
+
+<div class="tuple">
+  <span class="part">https</span><span>://</span><span class="part">api.example.com</span><span>:</span><span class="part">443</span><span>/v2/users?id=3</span>
+</div>
+
+<p>Two consequences people trip over constantly. First, <code>http://</code> and <code>https://</code> versions of the same host are <em>different origins</em> — which is part of why mixed content is blocked rather than merely warned about. Second, <code>example.com</code> and <code>www.example.com</code> are different origins, because the host string must match exactly; subdomains inherit nothing.</p>
+
+<p>There's a second, looser grouping you need alongside it: the <strong>site</strong>, which is the registrable domain — roughly "one label above the public suffix", so <code>app.example.co.uk</code> and <code>api.example.co.uk</code> are the same site (<code>example.co.uk</code>) but different origins. Modern specs use <em>schemeful</em> same-site, meaning the scheme has to match too. Origins are the unit for the same-origin policy and CORS; sites are the unit for cookies (<code>SameSite</code>) and some privacy partitioning. Mixing the two up is the source of an enormous number of cookie bugs.</p>
+
+<div class="demo">
+  <h4>Demo — same origin, same site, or neither?</h4>
+  <p class="hint" style="margin-top:0">Enter two URLs, or use a preset. The comparison uses the real <code>URL</code> parser for the origin tuple.</p>
+  <div class="knobs">
+    <label>A <input type="text" id="urlA" value="https://app.example.com/dashboard"></label>
+  </div>
+  <div class="knobs">
+    <label>B <input type="text" id="urlB" value="https://api.example.com/v2/users"></label>
+  </div>
+  <button id="cmpBtn">Compare</button>
+  <button class="preset" data-a="https://example.com/" data-b="https://www.example.com/">www vs bare</button>
+  <button class="preset" data-a="http://example.com/" data-b="https://example.com/">http vs https</button>
+  <button class="preset" data-a="https://example.com/" data-b="https://example.com:8443/">port change</button>
+  <button class="preset" data-a="https://example.com/a" data-b="https://example.com/b?q=1">path &amp; query</button>
+  <div id="originVerdict" class="verdict">Hit compare.</div>
+  <div class="hint">The site check here uses a simplified public-suffix heuristic — real browsers consult the full Public Suffix List, which is why <code>example.co.uk</code> can't be worked out by counting dots.</div>
+</div>
+
+<h2>The same-origin policy restricts <em>reading</em>, not sending</h2>
+
+<p>This is the single most misunderstood point in the whole area, so state it precisely: the same-origin policy stops one origin from <strong>reading</strong> another origin's data. It never stopped you from <em>sending</em> a request.</p>
+
+<p>The web has always allowed cross-origin <em>embedding</em> without permission — <code>&lt;img src&gt;</code>, <code>&lt;script src&gt;</code>, <code>&lt;link rel=stylesheet&gt;</code>, <code>&lt;iframe&gt;</code>, and form submissions all reach other origins freely, and always did. Your page can POST a form to any bank in the world. What it can't do is read the response. That asymmetry is precisely why CSRF exists as a vulnerability class: the request goes through with the user's cookies attached, and the attacker doesn't need to see the reply if the request itself did the damage.</p>
+
+<p>You can watch the read restriction directly, without a server, using a sandboxed iframe — the sandbox gives the frame an <em>opaque</em> origin, which is same-origin with nothing at all, not even itself:</p>
+
+<div class="demo">
+  <h4>Demo — a cross-origin read, live</h4>
+  <p class="hint" style="margin-top:0">Two iframes with identical content. The second carries <code>sandbox</code> without <code>allow-same-origin</code>, giving it an opaque origin.</p>
+  <button id="readSame" class="responsive">Read from the same-origin frame</button>
+  <button id="readOpaque" class="danger">Read from the opaque-origin frame</button>
+  <button id="pingBoth">postMessage to both</button>
+  <div class="log" id="sopLog">Ready.</div>
+  <div id="frames" style="display:flex;gap:0.5rem;margin-top:0.6rem"></div>
+  <div class="hint">Note the last button: <code>postMessage</code> works across the boundary the DOM read cannot cross. The policy isn't "no communication", it's "no unilateral reads" — communication requires both sides to participate. (Opened straight from <code>file://</code>, the first read may also fail: local files get opaque origins too. Serve the folder over <code>http://localhost</code> to see the intended contrast.)</div>
+</div>
+
+<h2>CORS: the server opting in</h2>
+
+<p>CORS doesn't add a restriction. It's the protocol for <em>relaxing</em> the default, and the decision belongs entirely to the resource's server. The browser attaches an <code>Origin</code> header to the request; the server answers with <code>Access-Control-Allow-Origin</code>; the browser compares them and either hands the response to your JavaScript or throws it away.</p>
+
+<div class="wire">GET /v2/users HTTP/1.1
+Host: api.example.com
+Origin: https://app.example.com
+
+HTTP/1.1 200 OK
+Access-Control-Allow-Origin: https://app.example.com
+Content-Type: application/json</div>
+
+<p>Two things follow from "the browser throws it away". A CORS failure is enforced <em>on the client, after the response arrives</em>, which means <strong>the request already reached the server and may already have changed data</strong>. A failed cross-origin POST that still created your record is not a bug in CORS; it's the design. And CORS is not a defence against attackers — <code>curl</code> ignores it entirely. It protects <em>your users' browsers</em> from handing their authenticated data to another origin's script. Never confuse it with authorisation.</p>
+
+<h2>Preflight: the extra round trip</h2>
+
+<p>Requests that the pre-CORS web could already make are sent directly; anything more powerful has to ask permission first with an <code>OPTIONS</code> request. A request avoids the preflight only if <em>all</em> of these hold:</p>
+
+<ul>
+  <li>Method is <code>GET</code>, <code>HEAD</code>, or <code>POST</code>.</li>
+  <li>The only headers you set are CORS-safelisted: <code>Accept</code>, <code>Accept-Language</code>, <code>Content-Language</code>, <code>Content-Type</code>, and a few more.</li>
+  <li><code>Content-Type</code>, if present, is one of <code>text/plain</code>, <code>multipart/form-data</code>, or <code>application/x-www-form-urlencoded</code>.</li>
+</ul>
+
+<p>Read that list again and notice what it means in practice: <code>Content-Type: application/json</code> — the default for every API client you've ever written — is <strong>not</strong> on it, and neither is <code>Authorization</code>. So essentially every real API call preflights. The set was chosen to match what an HTML form could already send, so CORS never grants a capability the web didn't already have.</p>
+
+<div class="wire">OPTIONS /v2/users HTTP/1.1
+Origin: https://app.example.com
+Access-Control-Request-Method: PATCH
+Access-Control-Request-Headers: authorization, content-type
+
+HTTP/1.1 204 No Content
+Access-Control-Allow-Origin: https://app.example.com
+Access-Control-Allow-Methods: GET, POST, PATCH
+Access-Control-Allow-Headers: authorization, content-type
+Access-Control-Max-Age: 86400</div>
+
+<p><code>Access-Control-Max-Age</code> caches the <em>permission</em>, not the response, so subsequent calls skip the <code>OPTIONS</code>. It's the highest-leverage line in that block: without it you're paying an extra round trip on every request to a chatty API. Browsers cap it — Chromium at 2 hours, Firefox at 24 — so ask for a large value and take what you get.</p>
+
+<div class="demo">
+  <h4>Demo — will this fetch preflight?</h4>
+  <div class="knobs">
+    <label>method
+      <select id="pfMethod">
+        <option>GET</option><option>POST</option><option>PUT</option>
+        <option>PATCH</option><option>DELETE</option>
+      </select>
+    </label>
+    <label>Content-Type
+      <select id="pfType">
+        <option value="">(none)</option>
+        <option value="application/json" selected>application/json</option>
+        <option value="text/plain">text/plain</option>
+        <option value="application/x-www-form-urlencoded">application/x-www-form-urlencoded</option>
+        <option value="multipart/form-data">multipart/form-data</option>
+      </select>
+    </label>
+    <label><input type="checkbox" id="pfAuth"> sets <code>Authorization</code></label>
+    <label><input type="checkbox" id="pfCustom"> sets <code>X-Request-Id</code></label>
+  </div>
+  <button id="pfBtn">Check</button>
+  <div id="pfVerdict" class="verdict">Pick a combination.</div>
+  <div class="wire" id="pfWire" style="display:none"></div>
+  <div class="hint">Try to build a real-world API call that <em>doesn't</em> preflight. It's harder than it looks, and that's the point.</div>
+</div>
+
+<h2>Credentials, and the <code>*</code> that stops working</h2>
+
+<p>By default <code>fetch</code> sends no cookies cross-origin. To include them you need agreement on three separate points, and missing any one produces the same unhelpful console error:</p>
+
+<ol>
+  <li>The client asks: <code>fetch(url, { credentials: 'include' })</code>.</li>
+  <li>The server returns <code>Access-Control-Allow-Credentials: true</code> <em>and</em> an exact origin in <code>Access-Control-Allow-Origin</code>. The wildcard <code>*</code> is forbidden with credentials — the browser rejects it outright, because "any origin may read this authenticated response" is never a thing anyone means.</li>
+  <li>The cookie itself is marked <code>SameSite=None; Secure</code>, or the browser won't attach it to a cross-site request in the first place.</li>
+</ol>
+
+<p>Point 2 forces a pattern with a trap in it: since you can't send <code>*</code>, servers reflect the request's <code>Origin</code> header back. That makes the response body <em>depend on a request header</em> — which, straight from lesson 08, means you owe the world a <code>Vary: Origin</code>. Omit it and any shared cache may store the response with origin A's <code>Access-Control-Allow-Origin</code> and serve it to origin B. Best case, B sees a spurious CORS error that's impossible to reproduce locally. Worst case, a permissive reflection plus a cache turns into a data leak.</p>
+
+<div class="callout">
+  <span class="label">The reflection audit</span>
+  If a server reflects <code>Origin</code>, check what it validates against. Naive substring checks (<code>origin.endsWith("example.com")</code>) are a real, common vulnerability — an attacker registers <code>notexample.com</code> and passes. Match against an explicit allowlist of full origin strings, and always ship <code>Vary: Origin</code> alongside.
+</div>
+
+<h2>What your JavaScript may read back</h2>
+
+<p>Even on a successful CORS request, response <em>headers</em> are filtered. Your script sees only the safelisted ones — <code>Cache-Control</code>, <code>Content-Language</code>, <code>Content-Type</code>, <code>Expires</code>, <code>Last-Modified</code>, <code>Pragma</code>. Your custom <code>X-Total-Count</code> pagination header is invisible until the server adds <code>Access-Control-Expose-Headers: X-Total-Count</code>. This catches everyone at least once.</p>
+
+<p>There's also a third response mode besides success and failure: <strong>opaque</strong>. Request with <code>mode: 'no-cors'</code> and you get a response object with <code>status: 0</code> and an unreadable body. Useless to your code, but real to the browser — it can populate a cache and paint an image. That's how <code>&lt;img&gt;</code> has always worked, and it's exactly the loophole lesson 10's <code>Cross-Origin-Resource-Policy</code> exists to close.</p>
+
+<h2>Check your recall</h2>
+
+<div class="quiz">
+  <div class="q-eyebrow">Question 1 of 4</div>
+  <p class="q-prompt">A colleague says "we don't need auth on this internal endpoint, CORS blocks other sites from calling it." What's wrong with that?</p>
+  <input type="text" placeholder="Your answer…" autocomplete="off">
+  <button class="reveal-btn">Reveal answer</button>
+  <div class="answer"><strong>Answer:</strong> CORS is enforced by the browser on the response, not by the server on the request. Anything that isn't a browser — <code>curl</code>, a script, a proxy — ignores it completely and reads the body fine. Even from a browser, a simple request still <em>reaches</em> the endpoint and executes; only the reply is withheld. CORS protects a user's data from other origins' scripts; it is not access control.</div>
+</div>
+
+<div class="quiz">
+  <div class="q-eyebrow">Question 2 of 4</div>
+  <p class="q-prompt">Your SPA makes 40 API calls on load, each <code>POST</code> with <code>Content-Type: application/json</code> and a bearer token, to a different subdomain. The network panel shows 80 requests. Why, and what single header fixes it?</p>
+  <input type="text" placeholder="Your answer…" autocomplete="off">
+  <button class="reveal-btn">Reveal answer</button>
+  <div class="answer"><strong>Answer:</strong> Both <code>application/json</code> and <code>Authorization</code> are outside the CORS safelist, so every call is preflighted — 40 <code>OPTIONS</code> plus 40 real requests. Add <code>Access-Control-Max-Age</code> (ask for 86400; Chromium caps at 7200 s) so the permission is cached per method/header combination and the preflights collapse to roughly one. Same-origin proxying removes them entirely.</div>
+</div>
+
+<div class="quiz">
+  <div class="q-eyebrow">Question 3 of 4</div>
+  <p class="q-prompt">Your API reflects the request's <code>Origin</code> into <code>Access-Control-Allow-Origin</code> so several front-ends can use it. Everything works locally, but in production users intermittently get CORS errors. What's the missing header, and why is it intermittent?</p>
+  <input type="text" placeholder="Your answer…" autocomplete="off">
+  <button class="reveal-btn">Reveal answer</button>
+  <div class="answer"><strong>Answer:</strong> <code>Vary: Origin</code>. The response now depends on a request header, but the cache key doesn't include it, so a CDN or the browser's own cache can serve a copy whose <code>Access-Control-Allow-Origin</code> names a different front-end. It's intermittent because it only happens on a cache hit that was populated by a different origin — which never occurs on a cold local machine.</div>
+</div>
+
+<div class="quiz">
+  <div class="q-eyebrow">Question 4 of 4</div>
+  <p class="q-prompt">You add <code>credentials: 'include'</code> and the browser now rejects a response that worked a minute ago, complaining about the wildcard. What changed, and what are the three things that must line up?</p>
+  <input type="text" placeholder="Your answer…" autocomplete="off">
+  <button class="reveal-btn">Reveal answer</button>
+  <div class="answer"><strong>Answer:</strong> With credentials, <code>Access-Control-Allow-Origin: *</code> is no longer acceptable — it must echo one exact origin. The three requirements: the client sends <code>credentials: 'include'</code>; the server returns an exact origin plus <code>Access-Control-Allow-Credentials: true</code>; and the cookie is <code>SameSite=None; Secure</code> so it's attached cross-site at all. And once you're echoing the origin, you owe a <code>Vary: Origin</code>.</div>
+</div>
+
+<div class="lesson-footer">
+  <div class="primary-source">
+    <strong>Primary source for this lesson:</strong>
+    <a href="https://developer.mozilla.org/en-US/docs/Web/HTTP/CORS">MDN — Cross-Origin Resource Sharing</a>,
+    <a href="https://developer.mozilla.org/en-US/docs/Web/Security/Same-origin_policy">MDN — Same-origin policy</a>,
+    <a href="https://web.dev/articles/same-site-same-origin">web.dev — Understanding "same-site" and "same-origin"</a>,
+    and the <a href="https://fetch.spec.whatwg.org/#cors-protocol">Fetch Standard — CORS protocol</a> for the normative safelist.
+  </div>
+  <div>
+    <strong>Next up:</strong> Lesson 10 — <em>Cross-origin isolation: COOP, COEP, CORP</em>. The direct answer to "why does <code>SharedArrayBuffer</code> need two headers?" — Spectre, process boundaries, agent clusters, and what isolation costs you.
+  </div>
+  <div class="ask-teacher">
+    Stuck on any of this? Ask me directly — I'm your teacher for this workspace. Even "why does this matter" counts.
+  </div>
+</div>
+
+<script>
+  // --- Demo 1: origin / site comparison ---
+  {
+    const out = document.getElementById('originVerdict');
+
+    // Real browsers use the Public Suffix List. This covers the common shapes
+    // well enough to make the point, and the hint under the demo says so.
+    const MULTI_LEVEL = new Set(['co.uk', 'com.au', 'co.jp', 'com.br', 'co.in', 'github.io']);
+    const registrable = (host) => {
+      const parts = host.split('.');
+      if (parts.length <= 2) return host;
+      const lastTwo = parts.slice(-2).join('.');
+      return MULTI_LEVEL.has(lastTwo) ? parts.slice(-3).join('.') : lastTwo;
+    };
+
+    const compare = () => {
+      let a, b;
+      try {
+        a = new URL(document.getElementById('urlA').value);
+        b = new URL(document.getElementById('urlB').value);
+      } catch {
+        out.className = 'verdict bad';
+        out.textContent = 'One of those is not a parseable absolute URL.';
+        return;
+      }
+
+      const sameOrigin = a.origin === b.origin;
+      const sameSite = a.protocol === b.protocol && registrable(a.hostname) === registrable(b.hostname);
+
+      const lines = [
+        `A origin: ${a.origin}`,
+        `B origin: ${b.origin}`,
+        '',
+        sameOrigin
+          ? '✓ same origin — free DOM access, no CORS needed, shares localStorage'
+          : '✗ different origin — reads are blocked; the server must opt in with CORS',
+        sameSite
+          ? `✓ same site (${registrable(a.hostname)}, schemeful) — SameSite=Lax cookies are sent`
+          : '✗ different site — only SameSite=None; Secure cookies are sent'
+      ];
+
+      if (!sameOrigin && a.hostname === b.hostname) {
+        lines.push('', 'Note: same host, different scheme or port. Still a different origin — the tuple must match in all three.');
+      }
+
+      out.className = 'verdict ' + (sameOrigin ? 'good' : 'bad');
+      out.textContent = lines.join('\n');
+    };
+
+    document.getElementById('cmpBtn').addEventListener('click', compare);
+    document.querySelectorAll('.preset').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.getElementById('urlA').value = btn.dataset.a;
+        document.getElementById('urlB').value = btn.dataset.b;
+        compare();
+      });
+    });
+  }
+
+  // --- Demo 2: same-origin policy, observed ---
+  {
+    const log = (m) => {
+      const el = document.getElementById('sopLog');
+      el.textContent += '\n' + m; el.scrollTop = el.scrollHeight;
+    };
+    const host = document.getElementById('frames');
+
+    const content = (label) => `
+      <body style="font-family:sans-serif;font-size:12px;margin:6px">
+        <b id="tag">${label}</b>
+        <script>
+          addEventListener('message', (e) => {
+            e.source.postMessage('pong from ' + document.getElementById('tag').textContent, '*');
+          });
+        <\/script>
+      </body>`;
+
+    const mkFrame = (label, sandboxed) => {
+      const f = document.createElement('iframe');
+      f.style.cssText = 'width:180px;height:60px;border:1px solid var(--rule);border-radius:4px';
+      // No allow-same-origin → the document gets an opaque origin.
+      if (sandboxed) f.setAttribute('sandbox', 'allow-scripts');
+      f.srcdoc = content(label);
+      host.appendChild(f);
+      return f;
+    };
+
+    const sameFrame = mkFrame('same-origin frame', false);
+    const opaqueFrame = mkFrame('opaque-origin frame', true);
+
+    const tryRead = (frame, name) => {
+      try {
+        const text = frame.contentDocument.getElementById('tag').textContent;
+        log(`✓ read from ${name}: "${text}"`);
+      } catch (err) {
+        log(`✗ read from ${name} threw ${err.name}: ${err.message}`);
+      }
+    };
+
+    document.getElementById('readSame').addEventListener('click', () => tryRead(sameFrame, 'same-origin frame'));
+    document.getElementById('readOpaque').addEventListener('click', () => tryRead(opaqueFrame, 'opaque-origin frame'));
+
+    addEventListener('message', (e) => {
+      if (typeof e.data === 'string' && e.data.startsWith('pong')) {
+        log(`✓ postMessage reply (sender origin: ${e.origin || 'null'}) — "${e.data}"`);
+      }
+    });
+
+    document.getElementById('pingBoth').addEventListener('click', () => {
+      log('→ posting to both frames…');
+      sameFrame.contentWindow.postMessage('ping', '*');
+      opaqueFrame.contentWindow.postMessage('ping', '*');
+    });
+  }
+
+  // --- Demo 3: preflight predictor ---
+  {
+    const out = document.getElementById('pfVerdict');
+    const wire = document.getElementById('pfWire');
+    const SAFE_METHODS = new Set(['GET', 'HEAD', 'POST']);
+    const SAFE_TYPES = new Set(['', 'text/plain', 'multipart/form-data', 'application/x-www-form-urlencoded']);
+
+    document.getElementById('pfBtn').addEventListener('click', () => {
+      const method = document.getElementById('pfMethod').value;
+      const type = document.getElementById('pfType').value;
+      const auth = document.getElementById('pfAuth').checked;
+      const custom = document.getElementById('pfCustom').checked;
+
+      const reasons = [];
+      if (!SAFE_METHODS.has(method)) reasons.push(`method ${method} is not GET/HEAD/POST`);
+      if (!SAFE_TYPES.has(type)) reasons.push(`Content-Type "${type}" is not one of the three safelisted values`);
+      if (auth) reasons.push('Authorization is not a CORS-safelisted request header');
+      if (custom) reasons.push('X-Request-Id is not a CORS-safelisted request header');
+
+      const extraHeaders = [auth && 'authorization', custom && 'x-request-id', type && 'content-type']
+        .filter(Boolean).join(', ');
+
+      if (reasons.length === 0) {
+        out.className = 'verdict good';
+        out.textContent = 'No preflight. This is exactly what an HTML form could already send, so it goes straight out with an Origin header and one round trip.';
+        wire.style.display = 'none';
+      } else {
+        out.className = 'verdict bad';
+        out.textContent = 'Preflighted — an extra round trip before your request:\n• ' + reasons.join('\n• ');
+        wire.style.display = 'block';
+        wire.textContent =
+          `OPTIONS /endpoint HTTP/1.1\n` +
+          `Origin: https://app.example.com\n` +
+          `Access-Control-Request-Method: ${method}\n` +
+          (extraHeaders ? `Access-Control-Request-Headers: ${extraHeaders}\n` : '') +
+          `\n` +
+          `…then, only if the server approves, the real ${method} is sent.`;
+      }
+    });
+  }
+</script>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

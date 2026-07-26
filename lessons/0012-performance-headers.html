@@ -1,0 +1,347 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Lesson 12 — Headers that shape performance</title>
+<link rel="stylesheet" href="../assets/style.css">
+<style>
+  /* Only visuals unique to this lesson. Shared components live in style.css. */
+  .track {
+    font-family: var(--sans);
+    font-size: 0.75rem;
+    margin: 0.5rem 0;
+  }
+  .track .tlabel { color: var(--ink-soft); margin-bottom: 0.2rem; }
+  .track .row { display: flex; height: 22px; border-radius: 3px; overflow: hidden; }
+  .track .seg {
+    display: flex; align-items: center; justify-content: center;
+    white-space: nowrap; overflow: hidden;
+    border-right: 1px solid var(--paper);
+  }
+  .seg.think { background: var(--code-bg); color: var(--ink-soft); }
+  .seg.html  { background: var(--accent-soft); color: var(--accent); }
+  .seg.css   { background: var(--accent); color: var(--paper); }
+  .seg.idle  { background: repeating-linear-gradient(45deg, var(--code-bg), var(--code-bg) 4px, transparent 4px, transparent 8px); }
+  .seg.win   { background: var(--success); color: var(--paper); }
+  .hdr-table code { white-space: nowrap; }
+</style>
+</head>
+<body>
+
+<div class="meta">
+  <span>Lesson 12</span>
+  <span>Headers track, 5 of 5</span>
+  <span>~11 min</span>
+</div>
+
+<div class="eyebrow">Latency you can't fix in JavaScript</div>
+<h1>Headers that shape performance</h1>
+
+<p>The track closes where it started: policy set at the edge, not in your bundle. These headers buy things no amount of client-side optimisation can — visibility into what actually happened, and work started before your code exists.</p>
+
+<h2><code>Timing-Allow-Origin</code>: why third-party timings are zeros</h2>
+
+<p>Lesson 07 introduced <code>resource</code> entries. Try to read one for a cross-origin script and you get a strange result: <code>duration</code> is populated, but <code>domainLookupStart</code>, <code>connectEnd</code>, <code>responseStart</code>, and <code>transferSize</code> are all <code>0</code>.</p>
+
+<p>That isn't a bug, it's the same-origin policy applied to timing. Detailed timings are a side channel: a fast response with zero transfer size means the resource was already in the user's cache, which tells your script the user has visited that site — and with the right probe set, whether they're logged in somewhere. So the detail is withheld unless the resource's server opts in with <code>Timing-Allow-Origin: *</code> (or your specific origin).</p>
+
+<p>The operational consequence is the one to carry into a review: <strong>your RUM data is blind to exactly the third parties most likely to be slowing you down</strong>, unless they set that header. When evaluating a vendor script, "does it send <code>Timing-Allow-Origin</code>" is a legitimate procurement question.</p>
+
+<div class="demo">
+  <h4>Demo — same-origin detail vs cross-origin zeros</h4>
+  <p class="hint" style="margin-top:0">First button reads the real <code>resource</code> entries for this lesson's own assets. Second loads two cross-origin images and reads theirs — one from a host that sends <code>Timing-Allow-Origin</code>, one that doesn't. (Needs network; it will tell you if it can't reach them.)</p>
+  <button id="rtOwn" class="responsive">Read my own resources</button>
+  <button id="rtCross">Load two cross-origin resources</button>
+  <div class="log" id="rtLog">Ready.</div>
+  <div class="hint">Compare the <code>responseStart</code> and <code>transferSize</code> columns. Zeros mean "the server didn't grant you this", not "it was instant".</div>
+</div>
+
+<h2><code>Server-Timing</code>: the server's own breakdown, in your RUM</h2>
+
+<p>You can measure how long a request took from the browser. What you can't see is <em>why</em> — whether the 400 ms was queueing, a slow query, or a cache miss. <code>Server-Timing</code> is the sanctioned channel for the server to tell you:</p>
+
+<pre><code>Server-Timing: db;dur=310;desc="primary read", cache;dur=2;desc="miss", app;dur=48</code></pre>
+
+<p>Those entries appear in DevTools' network timing panel <em>and</em> on the corresponding <code>PerformanceResourceTiming</code> entry as <code>entry.serverTiming</code> — so a single <code>PerformanceObserver</code> (lesson 07) can ship backend phase data alongside frontend metrics, correlated per request. It is the cheapest way to end the "is it the frontend or the backend" argument with data instead of opinion.</p>
+
+<p>Two caveats. Cross-origin, <code>Server-Timing</code> is also gated behind <code>Timing-Allow-Origin</code>. And whatever you put in <code>desc</code> is visible to anyone with DevTools, so don't leak internal hostnames or query plans.</p>
+
+<div class="demo">
+  <h4>Demo — read <code>Server-Timing</code> off the navigation entry</h4>
+  <button id="stReal">Check this page's navigation entry</button>
+  <button id="stParse">Parse a sample header</button>
+  <div class="log" id="stLog">Ready.</div>
+  <div class="hint">A local file won't have any, which is itself the point: this data only exists if the server chose to send it.</div>
+</div>
+
+<h2><code>103 Early Hints</code>: using the server's think-time</h2>
+
+<p>A normal navigation wastes the most valuable window there is. The browser sends the request and then waits — while your server authenticates, queries, and renders — and only when the <code>200</code> arrives does it discover that the page needs a stylesheet and a font. Those fetches start after the server was already done thinking.</p>
+
+<p><code>103 Early Hints</code> is an informational response sent <em>before</em> the real one, carrying <code>Link</code> headers. The connection stays open and the final response follows normally:</p>
+
+<pre><code>HTTP/1.1 103 Early Hints
+Link: &lt;/app.css&gt;; rel=preload; as=style
+Link: &lt;https://fonts.gstatic.com&gt;; rel=preconnect
+
+HTTP/1.1 200 OK
+Content-Type: text/html
+…</code></pre>
+
+<div class="track">
+  <div class="tlabel">without early hints — the browser is idle while the server works</div>
+  <div class="row">
+    <div class="seg think" style="flex:5">server thinking (500 ms)</div>
+    <div class="seg html" style="flex:2">HTML</div>
+    <div class="seg css" style="flex:3">CSS + font</div>
+  </div>
+</div>
+
+<div class="track">
+  <div class="tlabel">with 103 — the CSS fetch overlaps the server's work</div>
+  <div class="row">
+    <div class="seg css" style="flex:3">CSS + font (started at 103)</div>
+    <div class="seg think" style="flex:2">server still thinking</div>
+    <div class="seg html" style="flex:2">HTML</div>
+    <div class="seg win" style="flex:3">render this much sooner</div>
+  </div>
+</div>
+
+<p>The win scales with how slow your server is to first byte, which makes it especially valuable for personalised, server-rendered pages — precisely the ones that can't be served from a CDN edge cache. It requires HTTP/2 or later in practice, and support at every hop including your CDN.</p>
+
+<p>The same <code>Link</code> header works on the final response too, and it still beats an in-document <code>&lt;link rel=preload&gt;</code>, because the preload scanner can't find a tag in HTML that hasn't been parsed yet. Headers are read first — the recurring theme of this whole track.</p>
+
+<h2>Priority: telling the browser what matters</h2>
+
+<p>The browser assigns every request a priority from context: a blocking stylesheet is high, an image below the fold is low. It guesses well, but it can't know your LCP element. <code>fetchpriority="high"</code> on the hero image, or <code>low</code> on a carousel's later slides, corrects it — and the browser signals that to the server with the <code>Priority</code> request header (RFC 9218's <code>u=</code> urgency and <code>i</code> incremental flags), which an HTTP/2 or HTTP/3 server can use to order what it sends down a shared connection.</p>
+
+<p>Worth knowing because it's the answer to "we preloaded the hero image and LCP got worse": preloading raises priority, so if you preload six things, you've prioritised nothing and delayed the one that mattered.</p>
+
+<h2>Client hints: the cache-friendly replacement for UA sniffing</h2>
+
+<p>Lesson 08 ended with a CDN hit ratio collapsing under <code>Vary: User-Agent</code>. Client hints are the fix. The server advertises what it wants to know, and the browser sends those specific low-cardinality values on subsequent requests:</p>
+
+<pre><code>Accept-CH: Sec-CH-DPR, Sec-CH-Viewport-Width, Sec-CH-UA-Mobile
+Critical-CH: Sec-CH-DPR
+Vary: Sec-CH-DPR, Sec-CH-Viewport-Width</code></pre>
+
+<p><code>Sec-CH-UA-Mobile</code> has two possible values, so varying on it splits your cache in two rather than into thousands. <code>Critical-CH</code> handles the bootstrap gap: the very first request predates the hint, so the browser restarts it once it learns the hint is critical — one extra round trip, once.</p>
+
+<p>Hints are split into low-entropy (sent by default: platform, mobile, coarse brand) and high-entropy (must be requested: device memory, full version, viewport width), which is the privacy budget at work. The same values are available to JavaScript through <code>navigator.userAgentData.getHighEntropyValues()</code>.</p>
+
+<div class="demo">
+  <h4>Demo — what your browser would send, and what it costs a cache</h4>
+  <button id="chBtn">Show my hints</button>
+  <div class="log" id="chLog">Ready.</div>
+  <div class="hint">Compare the length and uniqueness of the full UA string against the handful of hint values. That difference is the cache hit ratio.</div>
+</div>
+
+<h2>Two more worth recognising</h2>
+
+<p><code>Alt-Svc: h3=":443"; ma=86400</code> is how a server advertises HTTP/3. The first connection stays on HTTP/2; the browser remembers the advertisement and uses QUIC next time. If you're wondering why your h3 rollout shows near-zero adoption on day one, this is why — it's opportunistic by design.</p>
+
+<p><code>Save-Data: on</code> is sent by browsers in data-saver mode. It's the user telling you they'd like fewer bytes, and honouring it — smaller images, no autoplay video — is one of the few places where the polite thing and the fast thing are the same thing.</p>
+
+<h2>The track in one table</h2>
+
+<table class="compact hdr-table">
+  <thead><tr><th>Header</th><th>Buys you</th><th>Costs</th></tr></thead>
+  <tbody>
+    <tr><td><code>Timing-Allow-Origin</code></td><td>Real timings for cross-origin resources in RUM</td><td>Exposes cache-state side channels — set it deliberately</td></tr>
+    <tr><td><code>Server-Timing</code></td><td>Backend phase breakdown inside frontend telemetry</td><td>Visible to users; needs TAO cross-origin</td></tr>
+    <tr><td><code>103 Early Hints</code></td><td>Critical fetches overlap server think-time</td><td>Needs HTTP/2+ and CDN support end to end</td></tr>
+    <tr><td><code>Link: rel=preload</code></td><td>Fetches begin before HTML parsing</td><td>Over-preloading inverts priorities and hurts LCP</td></tr>
+    <tr><td><code>Accept-CH</code> / <code>Critical-CH</code></td><td>Device-aware responses that stay cacheable</td><td>One restarted request at bootstrap</td></tr>
+    <tr><td><code>Alt-Svc</code></td><td>HTTP/3 upgrade on the next connection</td><td>Never helps the first visit</td></tr>
+  </tbody>
+</table>
+
+<h2>Check your recall</h2>
+
+<div class="quiz">
+  <div class="q-eyebrow">Question 1 of 4</div>
+  <p class="q-prompt">Your RUM dashboard shows every third-party script with <code>transferSize: 0</code> and <code>responseStart: 0</code>. A colleague concludes they're all served from cache and cost nothing. What's actually going on?</p>
+  <input type="text" placeholder="Your answer…" autocomplete="off">
+  <button class="reveal-btn">Reveal answer</button>
+  <div class="answer"><strong>Answer:</strong> Those fields are withheld for cross-origin resources unless the server sends <code>Timing-Allow-Origin</code>. Zero means "not disclosed", not "free". The restriction exists because timing detail reveals cache state, which leaks browsing history. <code>duration</code> is still populated, so use that — and ask vendors to send the header.</div>
+</div>
+
+<div class="quiz">
+  <div class="q-eyebrow">Question 2 of 4</div>
+  <p class="q-prompt">Your server takes 600 ms to produce personalised HTML, so it can't be edge-cached. Name the header-level technique that helps most, and explain the mechanism.</p>
+  <input type="text" placeholder="Your answer…" autocomplete="off">
+  <button class="reveal-btn">Reveal answer</button>
+  <div class="answer"><strong>Answer:</strong> <code>103 Early Hints</code> with <code>Link: rel=preload</code> / <code>rel=preconnect</code> for the critical CSS, fonts, and API origins. The informational response goes out immediately, so the browser spends the 600 ms fetching and connecting instead of idling, and those resources are already in hand when the HTML lands. It's the one technique that turns server think-time into useful client work.</div>
+</div>
+
+<div class="quiz">
+  <div class="q-eyebrow">Question 3 of 4</div>
+  <p class="q-prompt">Why are client hints a better answer to "serve smaller images to phones" than branching on <code>User-Agent</code>?</p>
+  <input type="text" placeholder="Your answer…" autocomplete="off">
+  <button class="reveal-btn">Reveal answer</button>
+  <div class="answer"><strong>Answer:</strong> Cardinality. <code>Vary: User-Agent</code> keys the cache on a near-unique string, fragmenting one entry into thousands and destroying hit ratio (lesson 08). <code>Sec-CH-UA-Mobile</code> has two values and <code>Sec-CH-DPR</code> a handful, so <code>Vary</code> on those splits the cache into a small, bounded number of variants. Hints are also structured and honest, rather than parsed out of a string designed for compatibility lies.</div>
+</div>
+
+<div class="quiz">
+  <div class="q-eyebrow">Question 4 of 4</div>
+  <p class="q-prompt">Stepping back over lessons 08–12: give the one-sentence reason all of this lives in headers rather than in the document.</p>
+  <input type="text" placeholder="Your answer…" autocomplete="off">
+  <button class="reveal-btn">Reveal answer</button>
+  <div class="answer"><strong>Answer:</strong> Because the browser has to act before it has parsed anything — decide what a resource is, whether it may run, which process it belongs in, what may be fetched next — and headers are the only part of a response that arrives early, applies to the resource itself, and cannot be forged by injected content.</div>
+</div>
+
+<div class="lesson-footer">
+  <div class="primary-source">
+    <strong>Primary source for this lesson:</strong>
+    <a href="https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Timing-Allow-Origin">MDN — Timing-Allow-Origin</a>,
+    <a href="https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Server-Timing">MDN — Server-Timing</a>,
+    <a href="https://developer.chrome.com/docs/web-platform/early-hints">Chrome — Faster page loads using early hints</a>,
+    <a href="https://web.dev/articles/fetch-priority">web.dev — Optimize resource loading with fetchpriority</a>,
+    and <a href="https://developer.chrome.com/docs/privacy-security/user-agent-client-hints">Chrome — User-Agent Client Hints</a>.
+  </div>
+  <div>
+    <strong>That closes the headers track.</strong> You now have the full picture behind lesson 05b's two mystery headers: origins (09) define the boundary, isolation (10) seals the process, policy (11) limits the blast radius, and delivery (08, 12) is where the latency actually lives.
+  </div>
+  <div class="ask-teacher">
+    Stuck on any of this? Ask me directly — I'm your teacher for this workspace. Even "why does this matter" counts.
+  </div>
+</div>
+
+<script>
+  // --- Demo 1: resource timing, same-origin vs cross-origin ---
+  {
+    const log = (m) => {
+      const el = document.getElementById('rtLog');
+      el.textContent += '\n' + m; el.scrollTop = el.scrollHeight;
+    };
+
+    const describe = (e) => {
+      const name = e.name.split('/').pop().slice(0, 34);
+      const disclosed = e.responseStart > 0 || e.transferSize > 0;
+      return `${name.padEnd(34)} duration=${e.duration.toFixed(0).padStart(5)}ms  `
+        + `responseStart=${e.responseStart.toFixed(0).padStart(5)}  `
+        + `transferSize=${String(e.transferSize).padStart(6)}  `
+        + (disclosed ? '← detail disclosed' : '← withheld (no TAO)');
+    };
+
+    document.getElementById('rtOwn').addEventListener('click', () => {
+      const own = performance.getEntriesByType('resource')
+        .filter(e => e.name.includes('/assets/'));
+      if (!own.length) {
+        log('No same-origin asset entries — this page may be loaded without its stylesheet.');
+        return;
+      }
+      log('— same-origin (this lesson\'s own CSS and JS) —');
+      own.forEach(e => log(describe(e)));
+    });
+
+    document.getElementById('rtCross').addEventListener('click', () => {
+      // One host that sends Timing-Allow-Origin, one that doesn't.
+      const targets = [
+        ['https://fonts.gstatic.com/favicon.ico', 'usually sends Timing-Allow-Origin: *'],
+        ['https://www.google.com/favicon.ico', 'usually sends no TAO']
+      ];
+      log('— fetching two cross-origin images… —');
+
+      let pending = targets.length;
+      targets.forEach(([url, note]) => {
+        const img = new Image();
+        const done = (ok) => {
+          // Give the entry a tick to land in the buffer.
+          setTimeout(() => {
+            const e = performance.getEntriesByType('resource').filter(r => r.name === url).pop();
+            if (e) { log(describe(e)); log(`   (${note})`); }
+            else log(`no entry for ${url} — ${ok ? 'unexpected' : 'the request failed; are you offline?'}`);
+            if (--pending === 0) log('\nZeros above are policy, not speed.');
+          }, 60);
+        };
+        img.addEventListener('load', () => done(true));
+        img.addEventListener('error', () => done(false));
+        img.src = url + '?t=' + Date.now(); // cache-bust so a fresh entry is recorded
+      });
+    });
+  }
+
+  // --- Demo 2: Server-Timing ---
+  {
+    const log = (m) => {
+      const el = document.getElementById('stLog');
+      el.textContent += '\n' + m; el.scrollTop = el.scrollHeight;
+    };
+
+    document.getElementById('stReal').addEventListener('click', () => {
+      const nav = performance.getEntriesByType('navigation')[0];
+      if (!nav) { log('No navigation entry available here.'); return; }
+      const st = nav.serverTiming || [];
+      if (!st.length) {
+        log('serverTiming: [] — this response carried no Server-Timing header.');
+        log('  (Expected for a local file. On a real server it is one line of middleware.)');
+        return;
+      }
+      st.forEach(m => log(`${m.name.padEnd(12)} dur=${m.duration}ms  desc="${m.description}"`));
+    });
+
+    document.getElementById('stParse').addEventListener('click', () => {
+      const sample = 'db;dur=310;desc="primary read", cache;dur=2;desc="miss", app;dur=48';
+      log('header: Server-Timing: ' + sample);
+      let total = 0;
+      sample.split(',').forEach(part => {
+        const bits = part.trim().split(';');
+        const name = bits[0];
+        const dur = Number((bits.find(b => b.trim().startsWith('dur=')) || 'dur=0').split('=')[1]);
+        const desc = (bits.find(b => b.trim().startsWith('desc=')) || '').split('=')[1] || '';
+        total += dur;
+        const bar = '█'.repeat(Math.max(1, Math.round(dur / 10)));
+        log(`${name.padEnd(8)} ${String(dur).padStart(4)}ms ${bar} ${desc}`);
+      });
+      log(`total server-side accounted for: ${total} ms — the rest of TTFB is network and queueing.`);
+    });
+  }
+
+  // --- Demo 3: client hints ---
+  {
+    const log = (m) => {
+      const el = document.getElementById('chLog');
+      el.textContent += '\n' + m; el.scrollTop = el.scrollHeight;
+    };
+
+    document.getElementById('chBtn').addEventListener('click', async () => {
+      const ua = navigator.userAgent;
+      log(`User-Agent (${ua.length} chars, effectively unique per build):`);
+      log('  ' + ua);
+      log('');
+
+      const uaData = navigator.userAgentData;
+      if (!uaData) {
+        log('navigator.userAgentData is unavailable here (Safari and Firefox do not implement UA-CH),');
+        log('so the browser sends no Sec-CH-UA hints. Feature-detect rather than assume.');
+      } else {
+        log('Low-entropy hints, sent on every request by default:');
+        log(`  Sec-CH-UA-Mobile: ?${uaData.mobile ? 1 : 0}        ← 2 possible values`);
+        log(`  Sec-CH-UA-Platform: "${uaData.platform}"   ← a handful of values`);
+        try {
+          const high = await uaData.getHighEntropyValues(['architecture', 'platformVersion', 'model']);
+          log('');
+          log('High-entropy hints, only if the server sends Accept-CH:');
+          Object.entries(high).forEach(([k, v]) => {
+            if (k !== 'brands' && k !== 'mobile' && k !== 'platform') log(`  ${k}: ${JSON.stringify(v)}`);
+          });
+        } catch (err) {
+          log(`  high-entropy request rejected: ${err.name}`);
+        }
+      }
+
+      log('');
+      log(`Sec-CH-DPR would be: ${window.devicePixelRatio}`);
+      log(`Sec-CH-Viewport-Width would be: ${Math.round(window.innerWidth)}`);
+      log('');
+      log('Vary on the UA string → one cache entry per browser build.');
+      log('Vary on Sec-CH-UA-Mobile + Sec-CH-DPR → a small, bounded set of variants.');
+    });
+  }
+</script>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

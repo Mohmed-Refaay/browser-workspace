@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Lesson 02 — The Event Loop</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<div class="meta">
+  <span>Lesson 02</span>
+  <span>Foundations</span>
+  <span>~9 min</span>
+</div>
+
+<div class="eyebrow">The other half of the mental model</div>
+<h1>The Event Loop</h1>
+<p>Lesson 01 gave you the pipeline that turns state into pixels. This lesson gives you the clock that decides <em>when</em> that pipeline runs. Once you can see a frame as an ordered sequence — tasks, microtasks, animation callbacks, style/layout, paint — most "why is my UI janky" questions become mechanical to answer.</p>
+
+<h2>The one-line definition</h2>
+<p>The event loop is a scheduler that repeatedly asks: <em>"Is there work to run? If yes, run one unit of it, then flush microtasks, then maybe render a frame."</em> That's it. Every subtlety below is a consequence of that loop.</p>
+
+<h2>What runs in one turn of the loop</h2>
+
+<div class="pipeline">
+  <div class="stage"><strong>1. Task</strong>One macrotask from the queue</div>
+  <div class="stage"><strong>2. Microtasks</strong>Drain the entire queue</div>
+  <div class="stage"><strong>3. rAF</strong>requestAnimationFrame callbacks</div>
+  <div class="stage"><strong>4. Style/Layout</strong>If needed for this frame</div>
+  <div class="stage"><strong>5. Paint</strong>Composite to screen</div>
+</div>
+
+<p>Steps 3–5 only run when the browser decides to render a frame — typically aligned to the display's refresh rate (~every 16.6 ms at 60 Hz). Steps 1–2 run on every iteration, whether a frame is rendered or not. The authoritative source is the <a href="https://html.spec.whatwg.org/multipage/webappapis.html#event-loop-processing-model">HTML spec — Event loop: processing model</a>, and the definitive talk is <a href="https://www.youtube.com/watch?v=cCOL7MC4Pl0">Jake Archibald — In the Loop</a>.</p>
+
+<h2>Tasks vs. microtasks</h2>
+<p>This distinction is the single most useful thing to internalize.</p>
+
+<ul>
+  <li><strong>Tasks (macrotasks):</strong> one per loop iteration. Sources include <code>setTimeout</code>, <code>setInterval</code>, <code>postMessage</code>, I/O callbacks, DOM events (each event dispatch is a task), and <code>fetch</code> completions.</li>
+  <li><strong>Microtasks:</strong> the <em>whole queue</em> drains after each task, and after each callback in certain contexts. Sources: <code>Promise.then/catch/finally</code>, <code>queueMicrotask</code>, <code>MutationObserver</code>.</li>
+</ul>
+
+<div class="callout">
+  <span class="label">The trap</span>
+  A microtask that schedules another microtask that schedules another… will keep the queue draining <strong>forever</strong>, blocking rendering and input. A <code>setTimeout(fn, 0)</code> loop does <em>not</em> have this problem — the browser gets to render between iterations. This is why <em>"await in a hot loop"</em> can starve the UI even though it looks async.
+</div>
+
+<h3>Ordering example</h3>
+<pre><code>console.log('A');
+setTimeout(() =&gt; console.log('B'), 0);
+Promise.resolve().then(() =&gt; console.log('C'));
+queueMicrotask(() =&gt; console.log('D'));
+console.log('E');
+// Output: A, E, C, D, B</code></pre>
+<p>The current script is a task. It logs <code>A</code>, schedules <code>B</code> (task), <code>C</code> and <code>D</code> (microtasks), then logs <code>E</code>. The script finishes → microtasks drain → <code>C</code>, <code>D</code>. Next loop iteration picks up the timer task → <code>B</code>.</p>
+
+<h2>Where rendering fits</h2>
+<p>The browser will <em>consider</em> rendering after each task, but only actually paints roughly once per display refresh. Between the current task ending and the frame being painted, in order:</p>
+
+<ol>
+  <li>Microtasks drain (again — always, always).</li>
+  <li><code>requestAnimationFrame</code> callbacks run. This is <strong>the</strong> place to read layout and mutate DOM for animations — you're guaranteed to run just before style/layout.</li>
+  <li>Resize / scroll observer callbacks fire (spec: "run the resize steps", "run the scroll steps").</li>
+  <li><code>IntersectionObserver</code> callbacks are queued as tasks — <em>not</em> guaranteed same frame. Cheap on purpose.</li>
+  <li>Style is recomputed, layout runs if invalidated, paint happens, compositor stitches layers.</li>
+  <li><code>requestIdleCallback</code> fires only if there's leftover budget before the next frame deadline.</li>
+</ol>
+
+<p>Reference: <a href="https://html.spec.whatwg.org/multipage/webappapis.html#event-loop-processing-model">HTML spec §8.1.6.3</a> and <a href="https://developer.mozilla.org/en-US/docs/Web/API/Window/requestAnimationFrame">MDN — requestAnimationFrame</a>.</p>
+
+<h2>Why this matters for INP</h2>
+<p>When a user clicks, the event dispatch is a task. INP measures <em>from that input to the next paint that reflects it</em>. So the budget is: your click handler + all its microtasks + any other tasks queued ahead + rAF + style/layout/paint. Anything long anywhere in that chain shows up in INP.</p>
+
+<div class="callout">
+  <span class="label">The 50 ms rule, re-explained</span>
+  A "long task" is any single task that runs &gt; 50 ms without yielding. During that task the browser cannot pick up the next input, cannot render, cannot do anything. Splitting a 200 ms task into four 50 ms tasks with <code>await scheduler.yield()</code> (or, older, <code>await new Promise(r =&gt; setTimeout(r, 0))</code>) lets the browser interleave input and rendering. See <a href="https://web.dev/articles/optimize-long-tasks">web.dev — Optimize long tasks</a>.
+</div>
+
+<h2>The scheduling APIs, ranked</h2>
+
+<div class="staff-lens">
+  <span class="label">Pick the right primitive</span>
+  <ul>
+    <li><code>queueMicrotask</code> / <code>Promise.resolve().then</code> — "before the browser does anything else." For state consistency, not scheduling work.</li>
+    <li><code>requestAnimationFrame</code> — "before the next paint." For visual work only.</li>
+    <li><code>scheduler.postTask(fn, { priority })</code> — modern task scheduler with <code>user-blocking</code> / <code>user-visible</code> / <code>background</code>. Ship this when available. <a href="https://developer.mozilla.org/en-US/docs/Web/API/Prioritized_Task_Scheduling_API">MDN</a>.</li>
+    <li><code>scheduler.yield()</code> — "yield to the browser, then continue with priority." The modern replacement for the <code>setTimeout(0)</code> yielding hack. <a href="https://developer.chrome.com/blog/introducing-scheduler-yield">Chrome team intro</a>.</li>
+    <li><code>requestIdleCallback</code> — "when nothing else is going on." For genuinely deferrable work (analytics, warm caches). Not supported in Safari; use <code>scheduler.postTask</code> with <code>background</code> priority as the modern alternative.</li>
+    <li><code>setTimeout(fn, 0)</code> — legacy. Clamped to 4 ms after 5 nested calls. Use <code>scheduler</code> APIs instead.</li>
+  </ul>
+</div>
+
+<h2>Staff-level framing</h2>
+
+<div class="staff-lens">
+  <span class="label">How to talk about this in a design review</span>
+  When someone proposes a "just do it all in a <code>useEffect</code>" solution for a heavy transform, the staff-level move is: <em>"That'll run synchronously after commit and block the paint. If we split it with <code>scheduler.yield()</code> we let the browser paint the input feedback first, then keep working — INP stays green even if total work goes up slightly."</em> The user's perception of speed is about <em>when we yield</em>, not total CPU.
+</div>
+
+<div class="staff-lens">
+  <span class="label">Numbers to have in your pocket</span>
+  <ul>
+    <li>1 task per loop iteration; <strong>all</strong> microtasks drained after each task</li>
+    <li>Long task threshold: <strong>50 ms</strong> (same as lesson 01 — same underlying model)</li>
+    <li><code>setTimeout(0)</code> minimum after 5 nested calls: <strong>4 ms</strong> (HTML spec clamp)</li>
+    <li>rAF fires at display refresh rate, so ~<strong>16.6 ms</strong> cadence at 60 Hz, ~<strong>8.3 ms</strong> at 120 Hz</li>
+    <li><code>requestIdleCallback</code> timeout guarantee: browser will fire by <code>{ timeout }</code> ms even if no idle time — use it or work may never run under load</li>
+  </ul>
+</div>
+
+<h2>Check your recall</h2>
+<p>Try to answer from memory before revealing. Retrieval is the point.</p>
+
+<div class="quiz">
+  <div class="q-eyebrow">Question 1 of 5</div>
+  <p class="q-prompt">In what order does the browser process work in one iteration of the event loop?</p>
+  <input type="text" placeholder="Your answer…" autocomplete="off">
+  <button class="reveal-btn">Reveal answer</button>
+  <div class="answer"><strong>Answer:</strong> One task → drain <em>all</em> microtasks → (if rendering this iteration) rAF callbacks → style → layout → paint → composite. Then loop.</div>
+</div>
+
+<div class="quiz">
+  <div class="q-eyebrow">Question 2 of 5</div>
+  <p class="q-prompt">What's the practical difference between a microtask (e.g. <code>Promise.then</code>) and a task (e.g. <code>setTimeout(0)</code>) when it comes to blocking rendering?</p>
+  <input type="text" placeholder="Your answer…" autocomplete="off">
+  <button class="reveal-btn">Reveal answer</button>
+  <div class="answer"><strong>Answer:</strong> Microtasks drain fully before the next render can happen — a self-scheduling microtask chain can starve rendering and input indefinitely. Tasks let the browser render and pick up input between iterations, so <code>setTimeout(0)</code> loops don't starve the UI the same way.</div>
+</div>
+
+<div class="quiz">
+  <div class="q-eyebrow">Question 3 of 5</div>
+  <p class="q-prompt">Predict the output: <code>console.log(1); setTimeout(()=&gt;console.log(2)); Promise.resolve().then(()=&gt;console.log(3)); console.log(4);</code></p>
+  <input type="text" placeholder="Your answer…" autocomplete="off">
+  <button class="reveal-btn">Reveal answer</button>
+  <div class="answer"><strong>Answer:</strong> <code>1, 4, 3, 2</code>. Synchronous script runs (<code>1</code>, <code>4</code>), microtasks drain (<code>3</code>), next task fires (<code>2</code>).</div>
+</div>
+
+<div class="quiz">
+  <div class="q-eyebrow">Question 4 of 5</div>
+  <p class="q-prompt">You need to read <code>getBoundingClientRect</code> on 100 elements and then set their <code>transform</code> based on the result, once per frame. Which API do you reach for and why?</p>
+  <input type="text" placeholder="Your answer…" autocomplete="off">
+  <button class="reveal-btn">Reveal answer</button>
+  <div class="answer"><strong>Answer:</strong> <code>requestAnimationFrame</code>. It's guaranteed to run just before style/layout for the next frame — you get one consistent layout read, then batched writes, avoiding layout thrashing across frames. Inside rAF, do <em>all reads first, then all writes</em>.</div>
+</div>
+
+<div class="quiz">
+  <div class="q-eyebrow">Question 5 of 5</div>
+  <p class="q-prompt">A click handler runs a 300 ms sync computation. How does this show up in INP, and what's the minimal fix?</p>
+  <input type="text" placeholder="Your answer…" autocomplete="off">
+  <button class="reveal-btn">Reveal answer</button>
+  <div class="answer"><strong>Answer:</strong> INP records ~300 ms plus rendering — well over the 200 ms "good" threshold. Minimal fix: yield after visible feedback is committed (e.g. <code>await scheduler.yield()</code>) so the browser can paint the click response, then continue the computation across smaller tasks.</div>
+</div>
+
+<div class="lesson-footer">
+  <div class="primary-source">
+    <strong>Primary source for this lesson:</strong> <a href="https://html.spec.whatwg.org/multipage/webappapis.html#event-loop-processing-model">HTML spec — Event loop: processing model</a> for the ground truth, and <a href="https://www.youtube.com/watch?v=cCOL7MC4Pl0">Jake Archibald — In the Loop (JSConf.Asia 2018)</a> for the intuition. Watch the talk before the spec.
+  </div>
+  <div>
+    <strong>Next up:</strong> Lesson 03 will unpack <em>rendering performance in DevTools</em> — reading a Performance panel trace end to end, identifying the pipeline stages and the long-task/microtask patterns from this lesson in a real flame chart.
+  </div>
+  <div class="ask-teacher">
+    Want to go deeper on any of: <code>scheduler.postTask</code> priorities, how React's concurrent mode interacts with the loop, or building an intuition for what "microtask starvation" looks like in DevTools? Ask and I'll spin up a focused sub-lesson.
+  </div>
+</div>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

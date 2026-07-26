@@ -1,0 +1,292 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Lesson 07 — The Performance API</title>
+<link rel="stylesheet" href="../assets/style.css">
+<style>
+  /* Only visuals unique to this lesson live here.
+     Shared classes (.demo, .quiz, .callout, table.compact, .lesson-footer) come from style.css. */
+  .timeline {
+    position: relative;
+    height: 68px;
+    background: var(--code-bg);
+    border-radius: 4px;
+    margin-top: 0.6rem;
+    overflow: hidden;
+    font-family: var(--sans);
+    font-size: 0.75rem;
+  }
+  .timeline .track-label {
+    position: absolute; left: 0.5rem; top: 0.35rem;
+    color: var(--ink-soft); text-transform: uppercase; letter-spacing: 0.08em;
+  }
+  .timeline .bar {
+    position: absolute; height: 22px; bottom: 8px;
+    background: var(--accent); color: var(--paper);
+    border-radius: 3px; padding: 0 6px;
+    line-height: 22px; white-space: nowrap;
+    box-shadow: 0 0 0 1px rgba(0,0,0,0.05);
+  }
+  .timeline .mark {
+    position: absolute; top: 26px; bottom: 0;
+    width: 2px; background: var(--success);
+  }
+  .timeline .mark::after {
+    content: attr(data-name);
+    position: absolute; left: 4px; top: -14px;
+    color: var(--success); font-size: 0.7rem; white-space: nowrap;
+  }
+</style>
+</head>
+<body>
+
+<div class="meta">
+  <span>Lesson 07</span>
+  <span>Measurement</span>
+  <span>~9 min</span>
+</div>
+
+<div class="eyebrow">How the browser tells you about performance</div>
+<h1>The Performance API &amp; <code>PerformanceObserver</code></h1>
+
+<p>Every lesson so far has been about <em>doing</em> less work at the wrong time. This one is about <em>seeing</em> the work — with numbers, not vibes. The Performance API does two jobs:</p>
+
+<ol>
+  <li><strong>Your timings.</strong> You tag interesting moments in your code (<code>performance.mark</code>) and measure the gap between them (<code>performance.measure</code>). These show up as coloured bars in the DevTools "Performance" flame chart.</li>
+  <li><strong>The browser's timings.</strong> The browser emits <em>performance entries</em> for things it observes anyway — long tasks, paint events, largest contentful paint, layout shifts, resource loads. You subscribe with <a href="#po"><code>PerformanceObserver</code></a>.</li>
+</ol>
+
+<h2>The clock: <code>performance.now()</code></h2>
+
+<p>A monotonic, sub-millisecond timestamp in milliseconds since page nav. Prefer it over <code>Date.now()</code> for measuring durations — <code>Date.now()</code> can jump backwards if the wall clock resyncs.</p>
+
+<pre><code>const t0 = performance.now();
+doWork();
+const t1 = performance.now();
+console.log(`${(t1 - t0).toFixed(2)} ms`);</code></pre>
+
+<h2>Marks and measures: labelling the timeline</h2>
+
+<p>Rather than passing timestamps around, you name them. Marks are points; measures are the span between two marks (or between a mark and "now").</p>
+
+<pre><code>performance.mark('render-start');
+render();
+performance.mark('render-end');
+
+performance.measure('render', 'render-start', 'render-end');
+// → shows up as a 'render' bar in DevTools &gt; Performance &gt; Timings</code></pre>
+
+<div class="callout">
+  <span class="label">Why bother with marks when you can just <code>console.log</code>?</span>
+  Marks and measures are picked up by DevTools (visible in the flame chart), by RUM tools (Datadog, New Relic, Sentry), and by <code>PerformanceObserver</code>. One line of instrumentation feeds every downstream tool. Console logs feed only you.
+</div>
+
+<div class="demo">
+  <h4>Demo — mark, measure, and observe your own timings</h4>
+  <p class="hint" style="margin-top:0">Click "Do work". The button synchronously computes for ~400 ms. Marks and the measure appear on the timeline as they're emitted.</p>
+  <button id="doWorkBtn">Do work (~400 ms)</button>
+  <button id="clearBtn">Clear timeline</button>
+  <div class="timeline" id="timeline">
+    <span class="track-label">timeline (ms since click)</span>
+  </div>
+  <div class="log" id="userTimingLog">Ready. Observer is listening for entryType: "measure" and "mark".</div>
+</div>
+
+<h2 id="po"><code>PerformanceObserver</code> — same shape as lesson 06</h2>
+
+<p>If <a href="0006-observers.html"><code>IntersectionObserver</code></a> asks "is this element on screen?", <code>PerformanceObserver</code> asks "did an entry of this type arrive?". Same subscribe-and-be-called-back model.</p>
+
+<pre><code>const po = new PerformanceObserver((list) =&gt; {
+  for (const entry of list.getEntries()) {
+    console.log(entry.entryType, entry.name, entry.duration);
+  }
+});
+
+po.observe({ entryTypes: ['longtask', 'paint', 'largest-contentful-paint'] });
+// or: po.observe({ type: 'longtask', buffered: true });</code></pre>
+
+<p><code>buffered: true</code> asks for entries the browser already recorded <em>before</em> you attached — crucial for LCP and paint, which happen early.</p>
+
+<h2>Entry types worth knowing</h2>
+
+<table class="compact">
+  <thead><tr><th>entryType</th><th>What it reports</th><th>Use for</th></tr></thead>
+  <tbody>
+    <tr><td><code>longtask</code></td><td>Any task on the main thread &gt; 50 ms</td><td>Finding the jank sources you couldn't guess</td></tr>
+    <tr><td><code>paint</code></td><td><code>first-paint</code>, <code>first-contentful-paint</code></td><td>Initial render timing</td></tr>
+    <tr><td><code>largest-contentful-paint</code></td><td>Biggest above-the-fold element render</td><td>Core Web Vital: <strong>LCP</strong></td></tr>
+    <tr><td><code>layout-shift</code></td><td>Unexpected layout jumps</td><td>Core Web Vital: <strong>CLS</strong></td></tr>
+    <tr><td><code>event</code></td><td>Slow input handlers (Event Timing API)</td><td>Core Web Vital: <strong>INP</strong></td></tr>
+    <tr><td><code>navigation</code></td><td>The page load itself, phase-by-phase</td><td>DNS/TCP/TTFB/DOM breakdown</td></tr>
+    <tr><td><code>resource</code></td><td>Every fetched asset</td><td>Waterfall analysis without DevTools open</td></tr>
+    <tr><td><code>measure</code> / <code>mark</code></td><td>The ones <em>you</em> emitted</td><td>Wiring app-level timings to any tool</td></tr>
+  </tbody>
+</table>
+
+<div class="demo">
+  <h4>Demo — catch a long task</h4>
+  <p class="hint" style="margin-top:0">The button below blocks the main thread for a chosen duration. Anything over 50 ms fires a <code>longtask</code> entry. The observer here logs them live.</p>
+  <label style="font-family:var(--sans);font-size:0.85rem">Block for:
+    <select id="blockMs">
+      <option>20</option>
+      <option selected>80</option>
+      <option>200</option>
+      <option>600</option>
+    </select> ms
+  </label>
+  <button id="blockBtn">Block the main thread</button>
+  <div class="log" id="longtaskLog">Waiting for a long task…</div>
+</div>
+
+<div class="callout">
+  <span class="label">The DevTools connection</span>
+  Every measure you emit becomes a coloured bar under <em>Performance &gt; Timings</em>. Every <code>longtask</code> becomes a red-hatched block on the main thread. That flame chart isn't a separate world from your code — the Performance API is literally how you talk to it.
+</div>
+
+<h2>Check your recall</h2>
+
+<div class="quiz">
+  <div class="q-eyebrow">Question 1 of 3</div>
+  <p class="q-prompt">You want to know how long a user-triggered render takes. Why prefer <code>performance.mark</code> + <code>performance.measure</code> over a <code>performance.now()</code> diff logged to the console?</p>
+  <input type="text" placeholder="Your answer…" autocomplete="off">
+  <button class="reveal-btn">Reveal answer</button>
+  <div class="answer"><strong>Answer:</strong> Marks and measures show up in DevTools' flame chart, are picked up by RUM tools automatically, and can be subscribed to with <code>PerformanceObserver</code>. A <code>console.log</code> reaches only you. Same effort, many more downstream consumers.</div>
+</div>
+
+<div class="quiz">
+  <div class="q-eyebrow">Question 2 of 3</div>
+  <p class="q-prompt">You attach a <code>PerformanceObserver</code> for <code>largest-contentful-paint</code> in a script that loads after LCP has already happened. Nothing fires. What single option fixes it?</p>
+  <input type="text" placeholder="Your answer…" autocomplete="off">
+  <button class="reveal-btn">Reveal answer</button>
+  <div class="answer"><strong>Answer:</strong> <code>buffered: true</code>. It tells the observer to replay entries the browser has already recorded before you subscribed. Essential for early-fired types like <code>paint</code>, <code>largest-contentful-paint</code>, and <code>navigation</code>.</div>
+</div>
+
+<div class="quiz">
+  <div class="q-eyebrow">Question 3 of 3</div>
+  <p class="q-prompt">What defines a <code>longtask</code>, and why is it exactly that threshold?</p>
+  <input type="text" placeholder="Your answer…" autocomplete="off">
+  <button class="reveal-btn">Reveal answer</button>
+  <div class="answer"><strong>Answer:</strong> Any task on the main thread that runs longer than 50 ms. The threshold comes from the RAIL model: 100 ms is the perceived-instant budget for input response, and the browser reserves the other half for its own work (event dispatch, layout, paint). Anything over 50 ms of your code eats into that budget.</div>
+</div>
+
+<div class="lesson-footer">
+  <div class="primary-source">
+    <strong>Primary source for this lesson:</strong>
+    <a href="https://developer.mozilla.org/en-US/docs/Web/API/Performance_API">MDN — Performance API</a>
+    and
+    <a href="https://web.dev/articles/custom-metrics">web.dev — Custom metrics with the Performance API</a>.
+    For entry types specifically, see
+    <a href="https://developer.mozilla.org/en-US/docs/Web/API/PerformanceEntry">MDN — PerformanceEntry</a>.
+  </div>
+  <div>
+    <strong>Next up:</strong> reading a real DevTools flame chart end-to-end — main thread vs. compositor, the tell-tale shapes of layout thrash, and where your marks and measures land in the picture.
+  </div>
+  <div class="ask-teacher">
+    Stuck on any of this? Ask me directly — I'm your teacher for this workspace. Even "why does this matter" counts.
+  </div>
+</div>
+
+<script>
+  // -------- User Timing demo --------
+  const timeline = document.getElementById('timeline');
+  const utLog = document.getElementById('userTimingLog');
+  const utlog = (m) => { utLog.textContent += '\n' + m; utLog.scrollTop = utLog.scrollHeight; };
+
+  // PerformanceObserver for user-emitted marks and measures
+  new PerformanceObserver((list) => {
+    for (const e of list.getEntries()) {
+      if (e.entryType === 'mark' && e.name.startsWith('demo:')) {
+        utlog(`mark    "${e.name.slice(5)}" at ${e.startTime.toFixed(1)} ms`);
+      } else if (e.entryType === 'measure' && e.name.startsWith('demo:')) {
+        utlog(`measure "${e.name.slice(5)}" = ${e.duration.toFixed(1)} ms`);
+      }
+    }
+  }).observe({ entryTypes: ['mark', 'measure'] });
+
+  function busy(ms) {
+    const end = performance.now() + ms;
+    while (performance.now() < end) { /* spin */ }
+  }
+
+  document.getElementById('doWorkBtn').addEventListener('click', () => {
+    // Clear old entries so the timeline stays readable
+    performance.clearMarks(); performance.clearMeasures();
+    const clickTime = performance.now();
+
+    performance.mark('demo:start');
+    busy(120);
+    performance.mark('demo:phase-1-done');
+    busy(180);
+    performance.mark('demo:phase-2-done');
+    busy(100);
+    performance.mark('demo:end');
+
+    performance.measure('demo:phase-1', 'demo:start', 'demo:phase-1-done');
+    performance.measure('demo:phase-2', 'demo:phase-1-done', 'demo:phase-2-done');
+    performance.measure('demo:total',   'demo:start', 'demo:end');
+
+    // Render the timeline (scale: total → 100% width minus label padding)
+    const measures = performance.getEntriesByType('measure').filter(m => m.name.startsWith('demo:'));
+    const marks    = performance.getEntriesByType('mark').filter(m => m.name.startsWith('demo:'));
+    const total = measures.find(m => m.name === 'demo:total');
+    if (!total) return;
+    const totalDur = total.duration;
+
+    // Remove existing bars/marks
+    timeline.querySelectorAll('.bar, .mark').forEach(el => el.remove());
+
+    const rowFor = { 'demo:phase-1': 0, 'demo:phase-2': 0, 'demo:total': 1 };
+    measures.forEach(m => {
+      const bar = document.createElement('div');
+      bar.className = 'bar';
+      bar.style.left  = `${(m.startTime - clickTime) / totalDur * 96 + 2}%`;
+      bar.style.width = `${m.duration / totalDur * 96}%`;
+      bar.style.bottom = rowFor[m.name] === 1 ? '32px' : '4px';
+      bar.style.opacity = m.name === 'demo:total' ? '0.55' : '1';
+      bar.textContent = m.name.slice(5);
+      timeline.appendChild(bar);
+    });
+
+    marks.forEach(mk => {
+      const line = document.createElement('div');
+      line.className = 'mark';
+      line.style.left = `${(mk.startTime - clickTime) / totalDur * 96 + 2}%`;
+      line.dataset.name = mk.name.slice(5);
+      timeline.appendChild(line);
+    });
+  });
+
+  document.getElementById('clearBtn').addEventListener('click', () => {
+    timeline.querySelectorAll('.bar, .mark').forEach(el => el.remove());
+    utLog.textContent = 'Cleared. Observer still listening.';
+    performance.clearMarks(); performance.clearMeasures();
+  });
+
+  // -------- Long-task demo --------
+  const ltLog = document.getElementById('longtaskLog');
+  const ltlog = (m) => { ltLog.textContent += '\n' + m; ltLog.scrollTop = ltLog.scrollHeight; };
+
+  try {
+    new PerformanceObserver((list) => {
+      for (const e of list.getEntries()) {
+        ltlog(`longtask: ${e.duration.toFixed(1)} ms starting at ${e.startTime.toFixed(1)} ms`);
+      }
+    }).observe({ type: 'longtask', buffered: true });
+  } catch (err) {
+    ltlog(`Your browser doesn't expose 'longtask' entries: ${err.message}`);
+  }
+
+  document.getElementById('blockBtn').addEventListener('click', () => {
+    const ms = Number(document.getElementById('blockMs').value);
+    ltlog(`Blocking for ${ms} ms…`);
+    // setTimeout so the block runs in a new task — otherwise the click handler's task
+    // includes it and gets flagged as a whole (which is also true, but noisier for the demo).
+    setTimeout(() => busy(ms), 0);
+  });
+</script>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

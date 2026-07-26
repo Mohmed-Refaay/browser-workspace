@@ -1,0 +1,305 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Lesson 04 — Microtasks vs macrotasks (deep dive)</title>
+<link rel="stylesheet" href="../assets/style.css">
+<style>
+  .demo { border: 1px solid var(--rule); border-radius: 6px; padding: 1rem 1.25rem; margin: 1.5rem 0; background: var(--paper); }
+  .demo h4 { font-family: var(--sans); font-size: 0.9rem; text-transform: uppercase; letter-spacing: 0.08em; color: var(--ink-soft); margin: 0 0 0.75rem; }
+  .demo button, .demo select {
+    font-family: var(--sans); font-size: 0.85rem;
+    padding: 0.4rem 0.8rem; margin: 0.2rem 0.3rem 0.2rem 0;
+    border: 1px solid var(--rule); border-radius: 4px;
+    background: var(--paper); color: var(--ink); cursor: pointer;
+  }
+  .demo button:hover { border-color: var(--accent); color: var(--accent); }
+  .demo .log {
+    font-family: var(--mono); font-size: 0.8rem;
+    background: var(--code-bg); padding: 0.6rem 0.75rem; border-radius: 4px;
+    min-height: 3em; white-space: pre-wrap; margin-top: 0.6rem;
+    max-height: 220px; overflow: auto;
+  }
+  .demo .hint { color: var(--ink-soft); font-size: 0.85rem; margin-top: 0.5rem; font-family: var(--sans); }
+  .puzzle-answer { display: none; margin-top: 0.6rem; padding: 0.6rem 0.8rem; background: var(--accent-soft); border-radius: 4px; font-size: 0.9rem; font-family: var(--sans); }
+  .puzzle-answer.shown { display: block; }
+  table.compact { border-collapse: collapse; width: 100%; font-family: var(--sans); font-size: 0.9rem; margin: 1rem 0; }
+  table.compact th, table.compact td { padding: 0.5rem; border: 1px solid var(--rule); text-align: left; vertical-align: top; }
+  table.compact th { background: var(--code-bg); font-weight: 600; }
+</style>
+</head>
+<body>
+
+<div class="meta">
+  <span>Lesson 04</span>
+  <span>Scheduling</span>
+  <span>~10 min</span>
+</div>
+
+<div class="eyebrow">Every queue in the loop</div>
+<h1>Microtasks vs macrotasks</h1>
+
+<p>Lesson 02 introduced the basic ordering. This lesson goes deeper: <em>every</em> queue that exists in the event loop, when microtasks drain, and the puzzles that trip up experienced developers.</p>
+
+<h2>The full picture</h2>
+
+<p>The event loop actually has <strong>multiple task queues</strong> (not one), and the microtask queue is separate from all of them.</p>
+
+<table class="compact">
+  <thead><tr><th>Queue</th><th>Feeds from</th><th>When drained</th></tr></thead>
+  <tbody>
+    <tr><td><strong>Task queues</strong> (many)</td><td><code>setTimeout</code>, <code>postMessage</code>, I/O, DOM events, <code>fetch</code></td><td>One task per loop iteration</td></tr>
+    <tr><td><strong>Microtask queue</strong></td><td><code>Promise.then</code>, <code>queueMicrotask</code>, <code>MutationObserver</code></td><td><em>Entirely</em>, after each task</td></tr>
+    <tr><td><strong>Animation frames</strong></td><td><code>requestAnimationFrame</code></td><td>Before paint, if this iteration renders</td></tr>
+    <tr><td><strong>Idle callbacks</strong></td><td><code>requestIdleCallback</code></td><td>End of iteration, if time remains before next frame</td></tr>
+  </tbody>
+</table>
+
+<h2>The key rule</h2>
+
+<blockquote>
+  After every task, the browser drains the microtask queue <em>completely</em> — including any microtasks queued <em>by</em> those microtasks. Only then does it consider running the next task, a frame, or idle callbacks.
+</blockquote>
+
+<p>This is why microtask starvation is possible and task starvation is not.</p>
+
+<h2>Five puzzles</h2>
+
+<p>Predict the output before revealing. Retrieval is the point.</p>
+
+<div class="demo">
+  <h4>Puzzle 1 — basic ordering</h4>
+  <pre><code>console.log('1');
+setTimeout(() =&gt; console.log('2'), 0);
+Promise.resolve().then(() =&gt; console.log('3'));
+console.log('4');</code></pre>
+  <button onclick="this.nextElementSibling.classList.toggle('shown')">Reveal answer</button>
+  <div class="puzzle-answer">
+    <strong>Output: 1, 4, 3, 2</strong><br>
+    Sync script runs first (<code>1</code>, <code>4</code>). Script ends → microtask drains (<code>3</code>). Next loop iteration picks up the timer task (<code>2</code>).
+  </div>
+</div>
+
+<div class="demo">
+  <h4>Puzzle 2 — microtasks queuing microtasks</h4>
+  <pre><code>Promise.resolve().then(() =&gt; {
+  console.log('A');
+  Promise.resolve().then(() =&gt; console.log('B'));
+});
+Promise.resolve().then(() =&gt; console.log('C'));</code></pre>
+  <button onclick="this.nextElementSibling.classList.toggle('shown')">Reveal answer</button>
+  <div class="puzzle-answer">
+    <strong>Output: A, C, B</strong><br>
+    First microtask runs → logs <code>A</code>, queues another. Queue: [C, B_new]. Second microtask (already queued) runs → <code>C</code>. Then the new one → <code>B</code>. The queue keeps draining until empty.
+  </div>
+</div>
+
+<div class="demo">
+  <h4>Puzzle 3 — <code>await</code> is a microtask boundary</h4>
+  <pre><code>async function run() {
+  console.log('1');
+  await Promise.resolve();
+  console.log('2');
+}
+run();
+console.log('3');</code></pre>
+  <button onclick="this.nextElementSibling.classList.toggle('shown')">Reveal answer</button>
+  <div class="puzzle-answer">
+    <strong>Output: 1, 3, 2</strong><br>
+    <code>run()</code> logs <code>1</code>. At <code>await</code>, the function suspends and the rest becomes a microtask. Sync continues → <code>3</code>. Script ends → microtasks drain → <code>2</code>.<br><br>
+    <strong>Takeaway:</strong> <code>await</code> always yields to microtasks at minimum, even for already-resolved promises.
+  </div>
+</div>
+
+<div class="demo">
+  <h4>Puzzle 4 — <code>setTimeout</code> inside a promise chain</h4>
+  <pre><code>setTimeout(() =&gt; console.log('A'), 0);
+Promise.resolve()
+  .then(() =&gt; console.log('B'))
+  .then(() =&gt; console.log('C'))
+  .then(() =&gt; console.log('D'));</code></pre>
+  <button onclick="this.nextElementSibling.classList.toggle('shown')">Reveal answer</button>
+  <div class="puzzle-answer">
+    <strong>Output: B, C, D, A</strong><br>
+    All three <code>.then</code> callbacks chain as microtasks. The entire microtask queue drains before the next task (the timer) runs. This is why long promise chains can delay <code>setTimeout(0)</code>.
+  </div>
+</div>
+
+<div class="demo">
+  <h4>Puzzle 5 — <code>MutationObserver</code> is a microtask</h4>
+  <pre><code>const div = document.createElement('div');
+new MutationObserver(() =&gt; console.log('mutation!')).observe(div, {attributes: true});
+
+setTimeout(() =&gt; console.log('timeout'), 0);
+div.setAttribute('data-x', '1');
+Promise.resolve().then(() =&gt; console.log('promise'));
+console.log('sync');</code></pre>
+  <button onclick="this.nextElementSibling.classList.toggle('shown')">Reveal answer</button>
+  <div class="puzzle-answer">
+    <strong>Output: sync, promise, mutation!, timeout</strong><br>
+    <code>MutationObserver</code> callbacks are microtasks, not tasks. Intentional in the spec — lets libraries react to DOM changes before the next paint, without going through a whole loop iteration.
+  </div>
+</div>
+
+<div class="demo">
+  <h4>Run any of them live</h4>
+  <select id="puzzleSel">
+    <option value="1">1. Basic ordering</option>
+    <option value="2">2. Microtasks queuing microtasks</option>
+    <option value="3">3. Await boundary</option>
+    <option value="4">4. Promise chain vs setTimeout</option>
+    <option value="5">5. MutationObserver</option>
+  </select>
+  <button id="runPuzzle">Run</button>
+  <div class="log" id="puzzleLog">Ready.</div>
+</div>
+
+<h2>The two starvation modes</h2>
+
+<div class="demo">
+  <h4>Microtask starvation — a chain that never yields to tasks</h4>
+  <pre><code>function loop() {
+  doWork();
+  queueMicrotask(loop); // NEVER lets rendering or input in
+}
+queueMicrotask(loop);</code></pre>
+  <button id="microStarve">Try it (300 iterations)</button>
+  <div class="hint">Watch the page tab title. Under a microtask chain the browser can't render or handle input until the whole chain ends.</div>
+</div>
+
+<div class="demo">
+  <h4>Task-based loop — yields between iterations</h4>
+  <pre><code>function loop() {
+  doWork();
+  setTimeout(loop, 0); // browser gets a chance between iterations
+}
+setTimeout(loop, 0);</code></pre>
+  <button id="taskLoop">Try it (300 iterations)</button>
+  <div class="hint">Same total work, but the UI stays alive.</div>
+</div>
+
+<div class="callout">
+  <span class="label">The pattern</span>
+  Use microtasks for <em>state consistency</em> ("update this before anyone can observe the intermediate value"). Use tasks for <em>chunking heavy work</em>. Never build a compute loop out of microtasks.
+</div>
+
+<h2>Practical rules</h2>
+
+<ul>
+  <li><strong>Every DOM event dispatch is a task.</strong> Handling a click then awaiting a fetch creates a microtask-then-task-then-microtask sequence.</li>
+  <li><strong>Beware <code>await</code> in tight loops</strong> that never hit a real async boundary. Prefer <code>await scheduler.yield()</code> (or <code>setTimeout(0)</code>) periodically.</li>
+  <li><strong>MutationObserver ≠ IntersectionObserver.</strong> The first is a microtask; the second is a task, batched and cheap.</li>
+</ul>
+
+<h2>Check your recall</h2>
+
+<div class="quiz">
+  <div class="q-eyebrow">Question 1 of 3</div>
+  <p class="q-prompt">A promise chain <code>.then().then().then()</code> with 10 links is running. A <code>setTimeout(fn, 0)</code> is also queued. Which runs first, and why?</p>
+  <input type="text" placeholder="Your answer…" autocomplete="off">
+  <button class="reveal-btn">Reveal answer</button>
+  <div class="answer"><strong>Answer:</strong> The whole promise chain runs first. Each <code>.then</code> queues a microtask, and the microtask queue drains <em>fully</em> before the next task (the timer). Even 100-link chains would still all run before the timeout.</div>
+</div>
+
+<div class="quiz">
+  <div class="q-eyebrow">Question 2 of 3</div>
+  <p class="q-prompt">Why can a self-scheduling <code>queueMicrotask(loop)</code> starve the UI, while <code>setTimeout(loop, 0)</code> cannot?</p>
+  <input type="text" placeholder="Your answer…" autocomplete="off">
+  <button class="reveal-btn">Reveal answer</button>
+  <div class="answer"><strong>Answer:</strong> The microtask queue must fully drain before the browser considers rendering or picking up the next task (including input events). A self-feeding chain never lets the queue drain. Tasks give the browser room between iterations.</div>
+</div>
+
+<div class="quiz">
+  <div class="q-eyebrow">Question 3 of 3</div>
+  <p class="q-prompt">You write <code>async function foo() { await Promise.resolve(); console.log('done'); }</code>. If you call <code>foo()</code> and then log <code>'sync'</code>, in what order do they print — and what does that tell you about <code>await</code>?</p>
+  <input type="text" placeholder="Your answer…" autocomplete="off">
+  <button class="reveal-btn">Reveal answer</button>
+  <div class="answer"><strong>Answer:</strong> <code>sync</code>, then <code>done</code>. Even though <code>Promise.resolve()</code> is already resolved, <code>await</code> always defers the rest of the function to a microtask. Sync code always completes first.</div>
+</div>
+
+<div class="lesson-footer">
+  <div class="primary-source">
+    <strong>Primary source for this lesson:</strong> <a href="https://html.spec.whatwg.org/multipage/webappapis.html#event-loop-processing-model">HTML spec — Event loop: processing model</a>, and <a href="https://www.youtube.com/watch?v=cCOL7MC4Pl0">Jake Archibald — In the Loop</a> for the visual intuition.
+  </div>
+  <div>
+    <strong>Next up:</strong> Lesson 05 — <em>Web Workers</em>. Everything so far has been about sharing the main thread more nicely. Workers let you leave it entirely.
+  </div>
+</div>
+
+<script>
+  const logEl = document.getElementById('puzzleLog');
+  const log = (m) => { logEl.textContent += '\n' + m; logEl.scrollTop = logEl.scrollHeight; };
+  const clear = () => { logEl.textContent = ''; };
+  const orig = console.log;
+  console.log = (...args) => { orig(...args); log(args.join(' ')); };
+
+  document.getElementById('runPuzzle').addEventListener('click', () => {
+    clear();
+    const which = document.getElementById('puzzleSel').value;
+    if (which === '1') {
+      console.log('1');
+      setTimeout(() => console.log('2'), 0);
+      Promise.resolve().then(() => console.log('3'));
+      console.log('4');
+    } else if (which === '2') {
+      Promise.resolve().then(() => {
+        console.log('A');
+        Promise.resolve().then(() => console.log('B'));
+      });
+      Promise.resolve().then(() => console.log('C'));
+    } else if (which === '3') {
+      (async () => {
+        console.log('1');
+        await Promise.resolve();
+        console.log('2');
+      })();
+      console.log('3');
+    } else if (which === '4') {
+      setTimeout(() => console.log('A'), 0);
+      Promise.resolve()
+        .then(() => console.log('B'))
+        .then(() => console.log('C'))
+        .then(() => console.log('D'));
+    } else if (which === '5') {
+      const div = document.createElement('div');
+      new MutationObserver(() => console.log('mutation!')).observe(div, {attributes: true});
+      setTimeout(() => console.log('timeout'), 0);
+      div.setAttribute('data-x', '1');
+      Promise.resolve().then(() => console.log('promise'));
+      console.log('sync');
+    }
+  });
+
+  document.getElementById('microStarve').addEventListener('click', () => {
+    document.title = '⏳ starving…';
+    let i = 0;
+    const N = 300;
+    function step() {
+      const end = performance.now() + 2;
+      while (performance.now() < end) {}
+      i++;
+      if (i < N) queueMicrotask(step);
+      else document.title = '✓ done (microtask chain)';
+    }
+    queueMicrotask(step);
+  });
+
+  document.getElementById('taskLoop').addEventListener('click', () => {
+    document.title = '⏳ running (task loop)…';
+    let i = 0;
+    const N = 300;
+    function step() {
+      const end = performance.now() + 2;
+      while (performance.now() < end) {}
+      i++;
+      if (i < N) setTimeout(step, 0);
+      else document.title = '✓ done (task loop)';
+    }
+    setTimeout(step, 0);
+  });
+</script>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

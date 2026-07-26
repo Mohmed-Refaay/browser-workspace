@@ -1,0 +1,411 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Lesson 10 — Cross-origin isolation: COOP, COEP, CORP</title>
+<link rel="stylesheet" href="../assets/style.css">
+<style>
+  /* Only visuals unique to this lesson. Shared components live in style.css. */
+  .process {
+    border: 2px dashed var(--rule);
+    border-radius: 8px;
+    padding: 0.8rem;
+    margin: 1rem 0;
+    font-family: var(--sans);
+    font-size: 0.82rem;
+  }
+  .process .plabel {
+    font-size: 0.7rem;
+    text-transform: uppercase;
+    letter-spacing: 0.1em;
+    color: var(--ink-soft);
+    margin-bottom: 0.5rem;
+  }
+  .process .chips { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+  .chip {
+    padding: 0.3rem 0.6rem;
+    border-radius: 4px;
+    background: var(--code-bg);
+    border: 1px solid var(--rule);
+    font-family: var(--mono);
+    font-size: 0.75rem;
+  }
+  .chip.mine { border-color: var(--success); color: var(--success); }
+  .chip.theirs { border-color: var(--accent); color: var(--accent); }
+  .knobs {
+    font-family: var(--sans);
+    font-size: 0.85rem;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.8rem;
+    align-items: center;
+    margin: 0.5rem 0;
+  }
+  .knobs label { display: inline-flex; gap: 0.35rem; align-items: center; }
+  .knobs select {
+    font-family: var(--mono);
+    font-size: 0.78rem;
+    padding: 0.3rem 0.45rem;
+    border: 1px solid var(--rule);
+    border-radius: 4px;
+    background: var(--code-bg);
+    color: var(--ink);
+  }
+  .verdict {
+    font-family: var(--sans);
+    font-size: 0.9rem;
+    border-radius: 4px;
+    padding: 0.6rem 0.8rem;
+    margin-top: 0.6rem;
+    border-left: 3px solid var(--rule);
+    background: var(--code-bg);
+    white-space: pre-wrap;
+  }
+  .verdict.good { border-left-color: var(--success); }
+  .verdict.bad { border-left-color: var(--accent); }
+</style>
+</head>
+<body>
+
+<script>
+  // Popup mode for the window.opener demo near the end of this lesson: the popup
+  // loads this same file with #coop-popup and reports on its own opener instead
+  // of rendering the lesson again.
+  if (location.hash === '#coop-popup') {
+    addEventListener('DOMContentLoaded', () => {
+      const severed = window.opener === null;
+      document.body.innerHTML =
+        '<div class="demo"><h4>COOP demo popup</h4><p>' +
+        (severed
+          ? '<code>window.opener</code> is <strong>null</strong> — severed. Nothing can be posted back to the page that opened me. This is what <code>COOP: same-origin</code> does automatically to cross-origin windows.'
+          : '<code>window.opener</code> is a live <code>Window</code> — I can <code>postMessage</code> a token back to my opener. This is the relationship COOP removes.') +
+        '</p><button id="closeMe">Close this popup</button></div>';
+      document.getElementById('closeMe').addEventListener('click', () => window.close());
+    });
+  }
+</script>
+
+<div class="meta">
+  <span>Lesson 10</span>
+  <span>Headers track, 3 of 5</span>
+  <span>~12 min</span>
+</div>
+
+<div class="eyebrow">Why two headers to unlock one class</div>
+<h1>Cross-origin isolation: COOP, COEP, CORP</h1>
+
+<p>Lesson 05b ended on an unsatisfying note: <code>SharedArrayBuffer</code> requires <code>Cross-Origin-Opener-Policy: same-origin</code> and <code>Cross-Origin-Embedder-Policy: require-corp</code>, and you just have to set them. This lesson explains why those two specific headers, why <em>two</em> of them, and why most sites still can't turn them on.</p>
+
+<p>The short version, which the rest of the lesson unpacks: shared memory lets you build a clock precise enough to run a Spectre attack, and a Spectre attack can read anything in your process. So the browser will only give you shared memory once you've proven that <strong>nothing in your process arrived without consenting to be there</strong>. Sealing a process takes two headers because there are two ways data gets in.</p>
+
+<h2>The problem: process memory has no origins</h2>
+
+<p>Everything in lesson 09 — origins, CORS, the read restriction — is enforced by the browser <em>above</em> the level of memory. Inside a renderer process, a cross-origin image's decoded pixels and your JavaScript heap are just bytes at addresses. The rules say your script may not read those pixels. Nothing about the hardware enforces that.</p>
+
+<p>Spectre broke exactly that assumption. Speculative execution lets a CPU run instructions past a bounds check before discovering the check failed; the architectural result is discarded, but the <em>cache state</em> it left behind is not. Time a subsequent access precisely enough and you learn what the speculative read saw. The consequence for browsers is brutal in its simplicity: <strong>if an attacker's JavaScript shares a process with your data, it can read your data</strong>, no matter what the language or the spec says.</p>
+
+<p>Two ingredients are needed. Something worth stealing in the same address space, and a clock fine enough to measure a cache hit versus a miss. Browsers attacked both:</p>
+
+<ul>
+  <li><strong>Remove the clock.</strong> <code>performance.now()</code> was coarsened (Chromium clamps to 100 µs without isolation) and jittered. And <code>SharedArrayBuffer</code> was disabled outright — because a worker spinning on a counter in shared memory <em>is</em> a high-resolution clock, and no amount of clamping the official timer takes that away.</li>
+  <li><strong>Remove the shared address space.</strong> Site Isolation puts different sites in different processes, so there's nothing valuable to speculate at.</li>
+</ul>
+
+<p>Site Isolation is the real fix, but it can't be complete on its own. Cross-origin subresources — images, fonts, scripts, media — are <em>designed</em> to be loaded into your process; that's what rendering them means. And a page you opened, or that opened you, may stay in your process because <code>window.opener</code> requires synchronous scripting access. So the browser can't tell whether your process is clean. You have to tell it.</p>
+
+<h2>Two doors, two headers</h2>
+
+<p>Think of your process as a room with two doors, each admitting other origins' data by a different route.</p>
+
+<div class="process">
+  <div class="plabel">your renderer process, un-isolated</div>
+  <div class="chips">
+    <span class="chip mine">your document</span>
+    <span class="chip theirs">← window.opener: a page that opened you</span>
+    <span class="chip theirs">← subresource: cdn.other.com/photo.jpg</span>
+    <span class="chip theirs">← subresource: ads.other.com/frame</span>
+  </div>
+</div>
+
+<p><strong>Door one — other documents you're scriptable with.</strong> A window that opened you, or that you opened, sits in the same <em>browsing context group</em> and can reach you through <code>window.opener</code>. <code>Cross-Origin-Opener-Policy: same-origin</code> severs that: any cross-origin document in the chain is put in a different browsing context group, <code>window.opener</code> becomes <code>null</code> in both directions, and your top-level document is alone in its group — which is what lets the browser give it a process of its own.</p>
+
+<p><strong>Door two — resources you pull in.</strong> <code>Cross-Origin-Embedder-Policy: require-corp</code> flips the default for subresources from "allowed unless told otherwise" to <strong>"blocked unless the resource explicitly consents"</strong>. Consent means either a proper CORS response (lesson 09) or the resource-side declaration <code>Cross-Origin-Resource-Policy</code>.</p>
+
+<p>That third header is the one people forget, because it's set by <em>the other side</em>. CORP is a resource saying who may load it into their process at all: <code>same-origin</code>, <code>same-site</code>, or <code>cross-origin</code> (meaning "anyone, I'm not sensitive"). COEP is the embedder demanding that declaration. They're two halves of one handshake — which is why turning on isolation is only partly under your control, and why it stalls the moment a third-party CDN won't add a header.</p>
+
+<table class="compact">
+  <thead><tr><th>Header</th><th>Set by</th><th>Says</th></tr></thead>
+  <tbody>
+    <tr><td><code>Cross-Origin-Opener-Policy</code></td><td>Your document</td><td>"Don't put other origins' <em>windows</em> in my browsing context group"</td></tr>
+    <tr><td><code>Cross-Origin-Embedder-Policy</code></td><td>Your document</td><td>"Don't load any subresource that hasn't consented"</td></tr>
+    <tr><td><code>Cross-Origin-Resource-Policy</code></td><td>The resource's server</td><td>"Here's who is allowed to embed me"</td></tr>
+  </tbody>
+</table>
+
+<p>When both of your headers are in place and every subresource satisfies COEP, the browser sets <code>self.crossOriginIsolated</code> to <code>true</code>. That flag is the gate, and it unlocks a specific list: <code>SharedArrayBuffer</code>, <code>performance.measureUserAgentSpecificMemory()</code>, and a finer <code>performance.now()</code> resolution (5 µs in Chromium instead of 100 µs).</p>
+
+<div class="demo">
+  <h4>Demo — measure your own clock, then check the gate</h4>
+  <p class="hint" style="margin-top:0">The clamp is directly observable: spin in a tight loop and record the smallest non-zero jump <code>performance.now()</code> ever makes. That granularity <em>is</em> the Spectre mitigation.</p>
+  <button id="clockBtn">Measure timer resolution</button>
+  <button id="gateBtn">Check the isolation gate</button>
+  <div class="log" id="isoLog">Ready.</div>
+  <div class="hint">Unless this file is served with both headers, expect a coarse clock and <code>crossOriginIsolated: false</code>. The number you get back is the width of the side channel the browser is willing to leave open.</div>
+</div>
+
+<h2>Values, and the ones that make adoption survivable</h2>
+
+<p><code>Cross-Origin-Opener-Policy</code> takes <code>unsafe-none</code> (the default), <code>same-origin-allow-popups</code>, and <code>same-origin</code>. Only the last qualifies for isolation. The middle value exists for a very common shape: you open popups you control and need to keep talking to them, but you don't want anyone else in your group.</p>
+
+<p><code>Cross-Origin-Embedder-Policy</code> takes <code>unsafe-none</code>, <code>require-corp</code>, and <code>credentialless</code>. That last one is the pragmatic escape hatch and the reason isolation became adoptable at all: with <code>credentialless</code>, cross-origin <code>no-cors</code> requests are sent <strong>without cookies or other credentials</strong>, and therefore don't need CORP at all. The logic is neat — a resource fetched with no credentials can only ever be the public version, which the attacker could have fetched themselves anyway, so there's nothing to steal. It counts for isolation just like <code>require-corp</code>. The catch is that anything genuinely requiring a cookie (a private image CDN) will now 401.</p>
+
+<p>Both COOP and COEP have <code>-Report-Only</code> variants that pair with the Reporting API. Ship those first, watch what would have broken, then flip. Turning on <code>require-corp</code> blind on a site with third-party content is how you take down your own product.</p>
+
+<div class="demo">
+  <h4>Demo — isolation configurator</h4>
+  <p class="hint" style="margin-top:0">Set the two headers on your document and describe your third-party subresources. Find out whether the gate opens, and what you broke getting there.</p>
+  <div class="knobs">
+    <label>COOP
+      <select id="coop">
+        <option value="unsafe-none">unsafe-none</option>
+        <option value="same-origin-allow-popups">same-origin-allow-popups</option>
+        <option value="same-origin" selected>same-origin</option>
+      </select>
+    </label>
+    <label>COEP
+      <select id="coep">
+        <option value="unsafe-none">unsafe-none</option>
+        <option value="require-corp" selected>require-corp</option>
+        <option value="credentialless">credentialless</option>
+      </select>
+    </label>
+  </div>
+  <div class="knobs">
+    <label>Third-party images send
+      <select id="corp">
+        <option value="none" selected>no CORP header</option>
+        <option value="cross-origin">Cross-Origin-Resource-Policy: cross-origin</option>
+        <option value="cors">a full CORS response</option>
+      </select>
+    </label>
+    <label>Those images need cookies
+      <select id="creds">
+        <option value="no" selected>no, they're public</option>
+        <option value="yes">yes, they're behind auth</option>
+      </select>
+    </label>
+  </div>
+  <div class="knobs">
+    <label><input type="checkbox" id="oauth"> we use an OAuth popup that <code>postMessage</code>s back to its opener</label>
+  </div>
+  <button id="isoCheck">Evaluate</button>
+  <div id="isoVerdict" class="verdict">Pick a configuration.</div>
+</div>
+
+<h2>What isolation costs</h2>
+
+<p>This is the part to have ready in a design review, because the headers are trivial to write and the consequences are not.</p>
+
+<p><strong>Third-party embeds break.</strong> Every cross-origin image, font, script, and iframe must send CORP or satisfy CORS. Ad tech, analytics pixels, embedded videos, and legacy internal CDNs frequently send nothing. Under <code>require-corp</code> they simply fail to load.</p>
+
+<p><strong>Popup flows break.</strong> This is the one that bites hardest in practice. COOP <code>same-origin</code> severs <code>window.opener</code>, so the standard "open the identity provider in a popup, have it <code>postMessage</code> the token back to <code>window.opener</code>" pattern stops working. If you own the opener, <code>same-origin-allow-popups</code> keeps it alive — but that value doesn't grant isolation, so you're choosing between OAuth-by-popup and <code>SharedArrayBuffer</code>. Redirect-based flows or a <code>BroadcastChannel</code>/service-worker handoff are the usual escapes.</p>
+
+<p><strong>It's all-or-nothing per document.</strong> A single non-consenting subresource keeps <code>crossOriginIsolated</code> false, so the flag is either on for the whole document or off. There is no partial credit.</p>
+
+<div class="callout">
+  <span class="label">When it's worth it</span>
+  Isolation pays for itself when the thing you're unlocking is central to the product: multithreaded WASM (Figma, Photoshop on the web, emulators), audio worklets sharing ring buffers, video pipelines. If you just want a worker to parse JSON off the main thread, transfer an <code>ArrayBuffer</code> (lesson 05b) and skip this entire lesson. Reach for shared memory when you need genuine concurrent read/write, not merely off-main-thread work.
+</div>
+
+<h2>The lighter-weight cousin: <code>Origin-Agent-Cluster</code></h2>
+
+<p>One more header worth knowing, because it's the same idea at a fraction of the cost. By default, agent clusters are keyed by <em>site</em>, not origin, so <code>a.example.com</code> and <code>b.example.com</code> may share a process — a legacy of <code>document.domain</code>, which let same-site pages opt into scripting each other.</p>
+
+<p><code>Origin-Agent-Cluster: ?1</code> requests an <em>origin</em>-keyed agent cluster instead. It gives up <code>document.domain</code> (deprecated anyway, and a no-op in current Chromium) and in exchange hints to the browser that your origin may get its own process — better memory accounting, better isolation from a noisy sibling subdomain, no COEP handshake required. It doesn't unlock <code>SharedArrayBuffer</code>, and it's a hint rather than a guarantee, but on a large multi-subdomain product it's nearly free.</p>
+
+<div class="demo">
+  <h4>Demo — what COOP does to <code>window.opener</code></h4>
+  <p class="hint" style="margin-top:0">We can't set COOP on a local file, but we can produce the same severance by hand: <code>noopener</code> on <code>window.open</code> cuts exactly the link COOP cuts automatically for cross-origin documents.</p>
+  <button id="openLinked" class="responsive">Open a popup, keep the link</button>
+  <button id="openSevered" class="danger">Open a popup with noopener</button>
+  <div class="log" id="openerLog">Ready. (Allow popups for this page.)</div>
+  <div class="hint">In the severed case <code>window.open</code> returns <code>null</code> and the child's <code>window.opener</code> is <code>null</code> too — there's no handle in either direction, which is precisely why token-via-<code>postMessage</code> OAuth stops working under COOP.</div>
+</div>
+
+<h2>Check your recall</h2>
+
+<div class="quiz">
+  <div class="q-eyebrow">Question 1 of 5</div>
+  <p class="q-prompt">In one or two sentences: why does shared memory specifically — as opposed to any other API — get gated behind these headers?</p>
+  <input type="text" placeholder="Your answer…" autocomplete="off">
+  <button class="reveal-btn">Reveal answer</button>
+  <div class="answer"><strong>Answer:</strong> A worker incrementing a counter in a <code>SharedArrayBuffer</code> is a high-resolution clock that no amount of clamping <code>performance.now()</code> can take away. That clock is the missing ingredient for a Spectre attack, which can read anything in the process regardless of origin rules. So the browser only restores it once the page has proven its process contains no non-consenting cross-origin data.</div>
+</div>
+
+<div class="quiz">
+  <div class="q-eyebrow">Question 2 of 5</div>
+  <p class="q-prompt">Why are two headers needed rather than one? What does each one seal?</p>
+  <input type="text" placeholder="Your answer…" autocomplete="off">
+  <button class="reveal-btn">Reveal answer</button>
+  <div class="answer"><strong>Answer:</strong> Foreign data enters a process by two independent routes. COOP handles <em>documents</em>: it removes cross-origin windows from your browsing context group, killing the <code>window.opener</code> relationship that forces shared processes. COEP handles <em>subresources</em>: it blocks any image, font, script, or frame that hasn't explicitly consented via CORP or CORS. Sealing one door isn't a seal.</div>
+</div>
+
+<div class="quiz">
+  <div class="q-eyebrow">Question 3 of 5</div>
+  <p class="q-prompt">What is the difference between COEP and CORP, and who sets each?</p>
+  <input type="text" placeholder="Your answer…" autocomplete="off">
+  <button class="reveal-btn">Reveal answer</button>
+  <div class="answer"><strong>Answer:</strong> COEP is set by the <em>embedding document</em> and is a demand: "refuse anything that hasn't opted in." CORP is set by the <em>resource's server</em> and is the opt-in itself: <code>same-origin</code>, <code>same-site</code>, or <code>cross-origin</code>. Two halves of one handshake — which is why your isolation rollout depends on servers you don't own.</div>
+</div>
+
+<div class="quiz">
+  <div class="q-eyebrow">Question 4 of 5</div>
+  <p class="q-prompt">Your team enabled isolation for a WASM feature. Logins via the OAuth popup immediately broke. Explain the mechanism and give two options.</p>
+  <input type="text" placeholder="Your answer…" autocomplete="off">
+  <button class="reveal-btn">Reveal answer</button>
+  <div class="answer"><strong>Answer:</strong> <code>COOP: same-origin</code> put the cross-origin identity provider's popup in a different browsing context group, so <code>window.opener</code> is <code>null</code> and the token can't be posted back. Options: switch to a redirect-based flow (no opener needed); hand the token off through a same-origin channel such as a service worker or <code>BroadcastChannel</code>; or move the isolated feature to a dedicated subdomain/document so the pages needing popups stay un-isolated. Downgrading to <code>same-origin-allow-popups</code> fixes login but gives up isolation.</div>
+</div>
+
+<div class="quiz">
+  <div class="q-eyebrow">Question 5 of 5</div>
+  <p class="q-prompt">You'd rather not chase down CORP headers from a dozen third-party CDNs. Which COEP value helps, and what's the trade-off?</p>
+  <input type="text" placeholder="Your answer…" autocomplete="off">
+  <button class="reveal-btn">Reveal answer</button>
+  <div class="answer"><strong>Answer:</strong> <code>Cross-Origin-Embedder-Policy: credentialless</code>. Cross-origin <code>no-cors</code> requests go out stripped of cookies, so they can't return anything private and don't need CORP; it still satisfies isolation. Trade-off: any resource that actually depends on a cookie — a private image CDN, a personalised asset — now fetches unauthenticated and fails. Roll it out behind the <code>-Report-Only</code> variant first.</div>
+</div>
+
+<div class="lesson-footer">
+  <div class="primary-source">
+    <strong>Primary source for this lesson:</strong>
+    <a href="https://web.dev/articles/coop-coep">web.dev — Making your website "cross-origin isolated"</a>,
+    <a href="https://web.dev/articles/why-coop-coep">web.dev — Why you need cross-origin isolated</a>,
+    <a href="https://developer.mozilla.org/en-US/docs/Web/API/Window/crossOriginIsolated">MDN — crossOriginIsolated</a>,
+    <a href="https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Cross-Origin-Resource-Policy">MDN — Cross-Origin-Resource-Policy</a>,
+    and <a href="https://developer.chrome.com/blog/coep-credentialless-origin-trial">Chrome — COEP: credentialless</a>.
+  </div>
+  <div>
+    <strong>Next up:</strong> Lesson 11 — <em>Security policy headers</em>. CSP and why <code>unsafe-inline</code> defeats it, plus HSTS, <code>Referrer-Policy</code>, and <code>Permissions-Policy</code>.
+  </div>
+  <div class="ask-teacher">
+    Stuck on any of this? Ask me directly — I'm your teacher for this workspace. Even "why does this matter" counts.
+  </div>
+</div>
+
+<script>
+  // --- Demo 1: timer resolution + isolation gate ---
+  {
+    const log = (m) => {
+      const el = document.getElementById('isoLog');
+      el.textContent += '\n' + m; el.scrollTop = el.scrollHeight;
+    };
+
+    document.getElementById('clockBtn').addEventListener('click', () => {
+      // The smallest non-zero delta the clock ever reports is its effective granularity.
+      let smallest = Infinity;
+      const deadline = performance.now() + 60;
+      let prev = performance.now();
+      while (performance.now() < deadline) {
+        const now = performance.now();
+        const d = now - prev;
+        if (d > 0 && d < smallest) smallest = d;
+        prev = now;
+      }
+      const us = smallest * 1000;
+      log(`smallest observed tick: ${us.toFixed(2)} µs`);
+      log(us > 20
+        ? '  → coarse. This is the anti-Spectre clamp on an un-isolated page.'
+        : '  → fine-grained. Typical of a cross-origin isolated context.');
+    });
+
+    document.getElementById('gateBtn').addEventListener('click', () => {
+      log(`self.crossOriginIsolated: ${self.crossOriginIsolated}`);
+      log(`typeof SharedArrayBuffer: ${typeof SharedArrayBuffer}`);
+      log(`measureUserAgentSpecificMemory: ${typeof performance.measureUserAgentSpecificMemory === 'function' ? 'available' : 'unavailable'}`);
+      if (!self.crossOriginIsolated) {
+        log('→ gate closed. Serve this page with COOP: same-origin and COEP: require-corp to open it.');
+      }
+    });
+  }
+
+  // --- Demo 2: isolation configurator ---
+  {
+    const out = document.getElementById('isoVerdict');
+
+    document.getElementById('isoCheck').addEventListener('click', () => {
+      const coop = document.getElementById('coop').value;
+      const coep = document.getElementById('coep').value;
+      const corp = document.getElementById('corp').value;
+      const needsCreds = document.getElementById('creds').value === 'yes';
+      const oauth = document.getElementById('oauth').checked;
+
+      const blockers = [];
+      const breakage = [];
+
+      if (coop !== 'same-origin') {
+        blockers.push(`COOP is "${coop}" — only "same-origin" removes cross-origin windows from your browsing context group.`);
+      }
+      if (coep === 'unsafe-none') {
+        blockers.push('COEP is "unsafe-none" — subresources can still enter your process without consenting.');
+      }
+      if (coep === 'require-corp' && corp === 'none') {
+        blockers.push('COEP is "require-corp" but your third-party images send neither CORP nor CORS — they will be blocked, and the document stays un-isolated.');
+        breakage.push('Those images fail to load entirely.');
+      }
+      if (coep === 'credentialless' && needsCreds) {
+        breakage.push('Under "credentialless" those images are fetched without cookies, so an auth-gated CDN will return 401/403. Isolation still succeeds — the images just break.');
+      }
+      if (coop === 'same-origin' && oauth) {
+        breakage.push('COOP: same-origin severs window.opener, so the OAuth popup cannot postMessage the token back. Switch to a redirect flow or hand off via a service worker / BroadcastChannel.');
+      }
+
+      const isolated = blockers.length === 0;
+      const lines = [
+        isolated
+          ? '✓ crossOriginIsolated: true — SharedArrayBuffer, measureUserAgentSpecificMemory, and the 5 µs clock are unlocked.'
+          : '✗ crossOriginIsolated: false',
+        ...(blockers.length ? ['', 'Blocking isolation:', ...blockers.map(b => '• ' + b)] : []),
+        ...(breakage.length ? ['', 'What you broke on the way:', ...breakage.map(b => '• ' + b)] : []),
+        ...(isolated && !breakage.length ? ['', 'Clean configuration — nothing obviously broken. Still ship the -Report-Only variants first on a real site.'] : [])
+      ];
+
+      out.className = 'verdict ' + (isolated ? 'good' : 'bad');
+      out.textContent = lines.join('\n');
+    });
+  }
+
+  // --- Demo 3: severing window.opener by hand ---
+  {
+    const log = (m) => {
+      const el = document.getElementById('openerLog');
+      el.textContent += '\n' + m; el.scrollTop = el.scrollHeight;
+    };
+
+    // The popup loads this same file with a marker hash; the block at the top of
+    // the page turns it into a one-line report instead of the whole lesson.
+    const child = location.href.split('#')[0] + '#coop-popup';
+
+    const open = (severed) => {
+      const handle = severed
+        ? window.open(child, '_blank', 'noopener')
+        : window.open(child, '_blank');
+
+      if (severed) {
+        log(`noopener → window.open returned ${handle === null ? 'null' : String(handle)} — no handle to the child either.`);
+        log('  This is what COOP: same-origin does to every cross-origin window automatically.');
+      } else if (handle) {
+        log('linked → got a Window handle; the child can also reach back via window.opener.');
+        log('  This is the relationship that forces the two documents to stay scriptable, and often co-located.');
+      } else {
+        log('✗ the popup was blocked by the browser — allow popups for this page and retry.');
+      }
+    };
+
+    document.getElementById('openLinked').addEventListener('click', () => open(false));
+    document.getElementById('openSevered').addEventListener('click', () => open(true));
+  }
+</script>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

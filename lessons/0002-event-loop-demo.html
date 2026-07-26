@@ -1,0 +1,169 @@
+<meta charset="utf-8">
+<title>Event loop — see it run</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 780px; margin: 2rem auto; padding: 0 1rem; color: #222; }
+  h1 { font-size: 1.3rem; }
+  h3 { margin-top: 0; }
+  .stage { border: 1px solid #ccc; border-radius: 8px; padding: 1rem; margin: 1rem 0; }
+  .box {
+    width: 40px; height: 40px; background: #4a90e2; border-radius: 6px;
+    animation: slide 2s linear infinite alternate;
+    will-change: transform;
+  }
+  @keyframes slide {
+    from { transform: translateX(0); }
+    to   { transform: translateX(var(--travel, 200px)); }
+  }
+  .track { width: 100%; overflow: hidden; background: #fafafa; padding: 4px 0; }
+  button { padding: 0.5rem 0.9rem; margin: 0.3rem 0.3rem 0.3rem 0; font-size: 0.9rem;
+           border: 1px solid #888; background: #f4f4f4; border-radius: 6px; cursor: pointer; }
+  button:hover { background: #e8e8e8; }
+  button.danger { border-color: #c66; background: #fbecec; }
+  button.responsive { background: #eaf5ea; border-color: #7aa87a; }
+  .log { font-family: ui-monospace, monospace; font-size: 0.85rem;
+         background: #f7f7f7; padding: 0.6rem; border-radius: 6px; min-height: 3em;
+         white-space: pre-wrap; max-height: 240px; overflow: auto; }
+  .hint { color: #666; font-size: 0.85rem; margin-top: 0.4rem; }
+  code { background: #eee; padding: 0.1em 0.3em; border-radius: 3px; }
+</style>
+
+<h1>The event loop — see it run</h1>
+<p>Watch the animation while you click each button. The log prints in order of execution.</p>
+
+<div class="stage">
+  <div class="track"><div class="box"></div></div>
+  <div class="log" id="log">Ready.</div>
+  <button onclick="document.getElementById('log').textContent='Cleared.'">Clear log</button>
+</div>
+
+<div class="stage">
+  <h3>1. Task vs microtask ordering</h3>
+  <button id="ordering">Run ordering demo</button>
+  <div class="hint">
+    Predict the output before clicking. Code:<br>
+    <code>console.log('A'); setTimeout(() =&gt; log('B')); Promise.resolve().then(() =&gt; log('C')); queueMicrotask(() =&gt; log('D')); console.log('E');</code>
+  </div>
+</div>
+
+<div class="stage">
+  <h3>2. Microtask starvation (freezes the UI!)</h3>
+  <button id="microtaskStarve" class="danger">Chain 500 microtasks</button>
+  <button class="responsive" id="r1">Am I responsive?</button>
+  <div class="hint">Each microtask schedules the next. Microtasks drain <em>fully</em> between tasks —
+    so the browser can't render or handle input until the chain ends. Animation freezes, click delayed.</div>
+</div>
+
+<div class="stage">
+  <h3>3. Same work as setTimeout(0) tasks — doesn't starve</h3>
+  <button id="timeoutOk">Chain 500 setTimeout(0) tasks</button>
+  <button class="responsive" id="r2">Am I responsive?</button>
+  <div class="hint">Same 500 iterations. But each is a separate task, so the browser can paint frames
+    and handle input in between. Animation stays smooth (or nearly so), clicks slip through.</div>
+</div>
+
+<div class="stage">
+  <h3>4. Where rAF fits</h3>
+  <button id="rafVsTimeout">Log 5 rAF + 5 setTimeout ticks</button>
+  <div class="hint">rAF callbacks are batched into frame boundaries.
+    setTimeout(0) fires as soon as its task is picked up — often between frames.</div>
+</div>
+
+<div class="stage">
+  <h3>5. Microtasks run <em>between</em> each callback in some contexts</h3>
+  <button id="microBetween">Run 3 setTimeout(0) each queuing a microtask</button>
+  <div class="hint">Watch: each timer's microtask drains before the next timer runs.
+    Order: T1, m1, T2, m2, T3, m3 — NOT T1, T2, T3, m1, m2, m3.</div>
+</div>
+
+<script>
+  const track = document.querySelector('.track');
+  const box = document.querySelector('.box');
+  const setTravel = () => box.style.setProperty('--travel', (track.clientWidth - 40) + 'px');
+  setTravel();
+  window.addEventListener('resize', setTravel);
+
+  const logEl = document.getElementById('log');
+  const log = (msg) => { logEl.textContent += '\n' + msg; logEl.scrollTop = logEl.scrollHeight; };
+  const clear = () => { logEl.textContent = ''; };
+
+  // Responsive buttons
+  const clickedAt = new WeakMap();
+  document.querySelectorAll('button.responsive').forEach(btn => {
+    btn.addEventListener('pointerdown', () => clickedAt.set(btn, performance.now()));
+    btn.addEventListener('click', () => {
+      const delay = performance.now() - (clickedAt.get(btn) ?? performance.now());
+      log(`✅ click delay: ${delay.toFixed(0)}ms`);
+    });
+  });
+
+  // 1. Ordering
+  document.getElementById('ordering').addEventListener('click', () => {
+    clear();
+    log('A (sync)');
+    setTimeout(() => log('B (setTimeout task)'), 0);
+    Promise.resolve().then(() => log('C (promise microtask)'));
+    queueMicrotask(() => log('D (queueMicrotask)'));
+    log('E (sync)');
+    log('--- script done, now microtasks drain, then next task ---');
+  });
+
+  // 2. Microtask starvation
+  document.getElementById('microtaskStarve').addEventListener('click', () => {
+    clear();
+    log('▶ starting 500-deep microtask chain…');
+    let i = 0;
+    const N = 500;
+    // Each microtask does 1ms of work then queues the next
+    function step() {
+      const end = performance.now() + 1;
+      while (performance.now() < end) {}
+      i++;
+      if (i < N) queueMicrotask(step);
+      else log(`⏹ chain done after ${i} microtasks`);
+    }
+    queueMicrotask(step);
+  });
+
+  // 3. setTimeout(0) chain
+  document.getElementById('timeoutOk').addEventListener('click', () => {
+    clear();
+    log('▶ starting 500 setTimeout(0) tasks…');
+    let i = 0;
+    const N = 500;
+    function step() {
+      const end = performance.now() + 1;
+      while (performance.now() < end) {}
+      i++;
+      if (i < N) setTimeout(step, 0);
+      else log(`⏹ chain done after ${i} tasks`);
+    }
+    setTimeout(step, 0);
+  });
+
+  // 4. rAF vs setTimeout timing
+  document.getElementById('rafVsTimeout').addEventListener('click', () => {
+    clear();
+    const t0 = performance.now();
+    const t = (label) => log(`${label} @ ${(performance.now() - t0).toFixed(1)}ms`);
+    for (let i = 0; i < 5; i++) {
+      requestAnimationFrame(() => t(`rAF #${i}`));
+      setTimeout(() => t(`setTimeout #${i}`), 0);
+    }
+  });
+
+  // 5. Microtasks between tasks
+  document.getElementById('microBetween').addEventListener('click', () => {
+    clear();
+    for (let i = 1; i <= 3; i++) {
+      setTimeout(() => {
+        log(`Task T${i}`);
+        queueMicrotask(() => log(`  ↳ microtask m${i}`));
+      }, 0);
+    }
+  });
+</script>
+
+<p style="color:#666;font-size:0.85rem">
+  Open DevTools → Performance and record while running each demo. Demo 2 will show one
+  giant task with no frames rendered; demo 3 will show many small tasks with paints between.
+</p>

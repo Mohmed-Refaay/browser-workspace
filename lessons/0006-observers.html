@@ -1,0 +1,267 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Lesson 06 — Observer APIs</title>
+<link rel="stylesheet" href="../assets/style.css">
+<style>
+  .demo { border: 1px solid var(--rule); border-radius: 6px; padding: 1rem 1.25rem; margin: 1.5rem 0; background: var(--paper); }
+  .demo h4 { font-family: var(--sans); font-size: 0.9rem; text-transform: uppercase; letter-spacing: 0.08em; color: var(--ink-soft); margin: 0 0 0.75rem; }
+  .demo .log {
+    font-family: var(--mono); font-size: 0.8rem;
+    background: var(--code-bg); padding: 0.6rem 0.75rem; border-radius: 4px;
+    min-height: 3em; white-space: pre-wrap; margin-top: 0.6rem;
+    max-height: 200px; overflow: auto;
+  }
+  .demo .hint { color: var(--ink-soft); font-size: 0.85rem; margin-top: 0.5rem; font-family: var(--sans); }
+  .scroller {
+    height: 260px; overflow-y: auto; border: 1px solid var(--rule); padding: 1rem;
+    background: var(--code-bg); border-radius: 4px;
+  }
+  .card {
+    padding: 0.8rem; margin: 0.4rem 0;
+    background: var(--paper); border: 1px solid var(--rule); border-radius: 4px;
+    transition: background 0.3s, border-color 0.3s;
+    font-family: var(--sans);
+  }
+  .card.visible { background: var(--accent-soft); border-color: var(--accent); }
+  .resizable {
+    resize: both; overflow: auto; width: 300px; height: 120px;
+    padding: 1rem; border: 2px dashed var(--accent); background: var(--paper);
+    margin: 0.5rem 0; border-radius: 4px; font-family: var(--sans); font-size: 0.9rem;
+  }
+  .container-query {
+    display: grid; grid-template-columns: 1fr; gap: 0.4rem;
+    padding: 0.5rem; background: var(--code-bg); border-radius: 4px;
+  }
+  .container-query.wide { grid-template-columns: 1fr 1fr 1fr; }
+  .container-query > div {
+    background: var(--accent); color: var(--paper); padding: 0.8rem; border-radius: 3px;
+    text-align: center; font-family: var(--sans); font-size: 0.85rem;
+  }
+  table.compact { border-collapse: collapse; width: 100%; font-family: var(--sans); font-size: 0.9rem; margin: 1rem 0; }
+  table.compact th, table.compact td { padding: 0.5rem; border: 1px solid var(--rule); text-align: left; vertical-align: top; }
+  table.compact th { background: var(--code-bg); font-weight: 600; }
+</style>
+</head>
+<body>
+
+<div class="meta">
+  <span>Lesson 06</span>
+  <span>Reactivity</span>
+  <span>~8 min</span>
+</div>
+
+<div class="eyebrow">Reacting to layout without polling</div>
+<h1>Observer APIs</h1>
+
+<p>The old way to react to layout: scroll and resize listeners plus <code>getBoundingClientRect</code>. This is expensive — every scroll pixel fires an event, and reading rects forces layout. Observer APIs let you say <em>"tell me when X happens"</em> and the browser calls you only when it does, batched and cheap.</p>
+
+<h2><code>IntersectionObserver</code> — is this element on screen?</h2>
+
+<pre><code>const observer = new IntersectionObserver((entries) =&gt; {
+  for (const entry of entries) {
+    if (entry.isIntersecting) {
+      console.log(entry.target, 'entered viewport');
+    } else {
+      console.log(entry.target, 'left viewport');
+    }
+  }
+}, {
+  root: null,        // null = viewport (or an ancestor element)
+  rootMargin: '0px', // grow/shrink the intersection area
+  threshold: 0.5,    // fire when 50% of target is visible
+});
+
+observer.observe(document.querySelector('.card'));</code></pre>
+
+<h3>What it's for</h3>
+<ul>
+  <li><strong>Lazy-loading images</strong> — start loading when 200 px from the viewport.</li>
+  <li><strong>Infinite scroll</strong> — observe a sentinel at the bottom; when it appears, load more.</li>
+  <li><strong>Ad / analytics impressions</strong> — count as "seen" when 50 % visible for 1 s.</li>
+  <li><strong>Sticky nav highlighting</strong> — highlight the section currently on screen.</li>
+  <li><strong>Autoplay video</strong> — play when in view, pause when scrolled away.</li>
+</ul>
+
+<div class="demo">
+  <h4>Demo — cards react to visibility</h4>
+  <p style="margin:0 0 0.6rem;font-family:var(--sans);font-size:0.9rem">Scroll the box. Cards highlight when ≥ 50 % visible, revert when they leave.</p>
+  <div class="scroller" id="scroller">
+    <div style="height: 200px; color: var(--ink-soft); font-family: var(--sans); font-size: 0.9rem;">↓ scroll ↓</div>
+    <div style="height: 200px; color: var(--ink-soft); font-family: var(--sans); font-size: 0.9rem;">— end —</div>
+  </div>
+  <div class="log" id="ioLog">Ready.</div>
+</div>
+
+<h2><code>ResizeObserver</code> — did this element's size change?</h2>
+
+<pre><code>const observer = new ResizeObserver((entries) =&gt; {
+  for (const entry of entries) {
+    const { width, height } = entry.contentRect;
+    console.log(entry.target, 'is now', width, 'x', height);
+  }
+});
+observer.observe(document.querySelector('.card'));</code></pre>
+
+<p>Fires when the observed element's size changes for any reason: window resize, CSS change, content change, sibling change. Callbacks run on a dedicated hook in the event loop — <em>after layout, before paint</em>.</p>
+
+<div class="callout">
+  <span class="label">Why this beats window resize + getBoundingClientRect</span>
+  Fires per-element (not per window), doesn't force layout (the observer already has the size), and batches multiple changes in one frame into a single callback.
+</div>
+
+<div class="demo">
+  <h4>Demo — grab the corner to resize</h4>
+  <div class="resizable" id="resizable">
+    <p style="margin:0 0 0.5rem">My size: <strong><span id="sizeReadout">measuring…</span></strong></p>
+    <p style="margin:0;color:var(--ink-soft);font-size:0.85rem">Drag the bottom-right corner.</p>
+  </div>
+</div>
+
+<h2>Container queries via <code>ResizeObserver</code></h2>
+
+<p>ResizeObserver enabled the container-query pattern years before CSS <code>@container</code> shipped. Still useful when you need JS-driven layout switches.</p>
+
+<div class="demo">
+  <h4>Demo — layout switches at 500 px</h4>
+  <p style="margin:0 0 0.6rem;font-family:var(--sans);font-size:0.9rem">Drag to resize. Layout switches to 3 columns at ≥ 500 px width.</p>
+  <div class="resizable" style="width:400px;height:auto;padding:0;background:none;border:2px dashed var(--accent)">
+    <div class="container-query" id="cq">
+      <div>A</div><div>B</div><div>C</div>
+    </div>
+  </div>
+</div>
+
+<h2><code>MutationObserver</code> — bonus round</h2>
+
+<p>Watches DOM changes: added/removed nodes, attribute changes, text changes. Callbacks are <strong>microtasks</strong> (unlike the others, which are timing-driven).</p>
+
+<pre><code>new MutationObserver((mutations) =&gt; {
+  for (const m of mutations) {
+    console.log(m.type, m.target, m.addedNodes, m.removedNodes);
+  }
+}).observe(container, {
+  childList: true,
+  attributes: true,
+  subtree: true,   // watch descendants too
+});</code></pre>
+
+<h2>When observers fire in the event loop</h2>
+
+<table class="compact">
+  <thead><tr><th>Observer</th><th>When it fires</th><th>Queue</th></tr></thead>
+  <tbody>
+    <tr><td><code>MutationObserver</code></td><td>After the current task ends</td><td>Microtask</td></tr>
+    <tr><td><code>ResizeObserver</code></td><td>After style/layout, before paint (per frame)</td><td>Special hook</td></tr>
+    <tr><td><code>IntersectionObserver</code></td><td>Batched, deferred — <em>not</em> guaranteed same frame</td><td>Task</td></tr>
+    <tr><td><code>PerformanceObserver</code></td><td>When metrics arrive</td><td>Task</td></tr>
+  </tbody>
+</table>
+
+<h2>The performance case for observers</h2>
+
+<p>Consider "lazy-load images". The old way:</p>
+
+<pre><code>// ❌ Old way — expensive
+window.addEventListener('scroll', () =&gt; {
+  for (const img of images) {
+    if (img.getBoundingClientRect().top &lt; window.innerHeight) {
+      img.src = img.dataset.src;
+    }
+  }
+}, { passive: true });</code></pre>
+
+<p>Fires on <em>every</em> scroll event (dozens per second on a trackpad); <code>getBoundingClientRect</code> on every image forces layout every time.</p>
+
+<pre><code>// ✅ New way — cheap
+const io = new IntersectionObserver((entries) =&gt; {
+  for (const e of entries) if (e.isIntersecting) {
+    e.target.src = e.target.dataset.src;
+    io.unobserve(e.target);
+  }
+}, { rootMargin: '200px' });
+for (const img of images) io.observe(img);</code></pre>
+
+<p>Same behavior — no scroll listeners, no forced layout. The compositor already knows where things are; it can compute intersections without your help.</p>
+
+<h2>Check your recall</h2>
+
+<div class="quiz">
+  <div class="q-eyebrow">Question 1 of 3</div>
+  <p class="q-prompt">Why is <code>IntersectionObserver</code> cheaper than a scroll listener that reads <code>getBoundingClientRect</code>, even when both do the same visibility check?</p>
+  <input type="text" placeholder="Your answer…" autocomplete="off">
+  <button class="reveal-btn">Reveal answer</button>
+  <div class="answer"><strong>Answer:</strong> The scroll listener fires on every scroll event (many per second) and each <code>getBoundingClientRect</code> forces a layout. IntersectionObserver runs off the compositor's existing knowledge of positions, is batched, and doesn't force layout at all.</div>
+</div>
+
+<div class="quiz">
+  <div class="q-eyebrow">Question 2 of 3</div>
+  <p class="q-prompt">Which observer's callback fires as a microtask, and why does that matter?</p>
+  <input type="text" placeholder="Your answer…" autocomplete="off">
+  <button class="reveal-btn">Reveal answer</button>
+  <div class="answer"><strong>Answer:</strong> <code>MutationObserver</code>. Being a microtask means the callback runs before the browser gets a chance to render — you can react to a DOM change and modify things again before the user sees the intermediate state. Great for libraries; dangerous if you cause a microtask storm.</div>
+</div>
+
+<div class="quiz">
+  <div class="q-eyebrow">Question 3 of 3</div>
+  <p class="q-prompt">You want to auto-play a video only when it's fully on screen. Which observer, which options, and what's the trap?</p>
+  <input type="text" placeholder="Your answer…" autocomplete="off">
+  <button class="reveal-btn">Reveal answer</button>
+  <div class="answer"><strong>Answer:</strong> <code>IntersectionObserver</code> with <code>threshold: 1.0</code> (fully visible). Trap: IO callbacks are batched and NOT frame-synced, so there can be a small delay between visibility and callback — don't use it for tight animation triggers.</div>
+</div>
+
+<div class="lesson-footer">
+  <div class="primary-source">
+    <strong>Primary source for this lesson:</strong> <a href="https://developer.mozilla.org/en-US/docs/Web/API/Intersection_Observer_API">MDN — Intersection Observer API</a>, <a href="https://developer.mozilla.org/en-US/docs/Web/API/Resize_Observer_API">MDN — Resize Observer API</a>, and <a href="https://developer.mozilla.org/en-US/docs/Web/API/MutationObserver">MDN — MutationObserver</a>.
+  </div>
+  <div>
+    <strong>Next up:</strong> now that you've seen how the browser tells you about layout, we'll look at how it tells you about <em>performance itself</em> — the Performance API, PerformanceObserver, and reading a real DevTools flame chart.
+  </div>
+</div>
+
+<script>
+  // IntersectionObserver demo
+  const scroller = document.getElementById('scroller');
+  const endSentinel = scroller.lastElementChild;
+  const ioLog = document.getElementById('ioLog');
+  const iolog = (m) => { ioLog.textContent += '\n' + m; ioLog.scrollTop = ioLog.scrollHeight; };
+
+  for (let i = 1; i <= 15; i++) {
+    const card = document.createElement('div');
+    card.className = 'card';
+    card.textContent = `Card ${i}`;
+    scroller.insertBefore(card, endSentinel);
+  }
+
+  const io = new IntersectionObserver((entries) => {
+    for (const e of entries) {
+      e.target.classList.toggle('visible', e.isIntersecting);
+      iolog(`${e.target.textContent}: ${e.isIntersecting ? 'entered' : 'left'} (ratio ${e.intersectionRatio.toFixed(2)})`);
+    }
+  }, { root: scroller, threshold: 0.5 });
+  scroller.querySelectorAll('.card').forEach(c => io.observe(c));
+
+  // ResizeObserver demo
+  const resizable = document.getElementById('resizable');
+  const readout = document.getElementById('sizeReadout');
+  new ResizeObserver((entries) => {
+    for (const e of entries) {
+      const { width, height } = e.contentRect;
+      readout.textContent = `${Math.round(width)} × ${Math.round(height)} px`;
+    }
+  }).observe(resizable);
+
+  // Container query demo
+  const cq = document.getElementById('cq');
+  new ResizeObserver((entries) => {
+    for (const e of entries) {
+      cq.classList.toggle('wide', e.contentRect.width >= 500);
+    }
+  }).observe(cq);
+</script>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

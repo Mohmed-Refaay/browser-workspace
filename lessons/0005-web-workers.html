@@ -1,0 +1,295 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Lesson 05 — Web Workers</title>
+<link rel="stylesheet" href="../assets/style.css">
+<style>
+  .demo { border: 1px solid var(--rule); border-radius: 6px; padding: 1rem 1.25rem; margin: 1.5rem 0; background: var(--paper); }
+  .demo h4 { font-family: var(--sans); font-size: 0.9rem; text-transform: uppercase; letter-spacing: 0.08em; color: var(--ink-soft); margin: 0 0 0.75rem; }
+  .demo button {
+    font-family: var(--sans); font-size: 0.85rem;
+    padding: 0.4rem 0.8rem; margin: 0.2rem 0.3rem 0.2rem 0;
+    border: 1px solid var(--rule); border-radius: 4px;
+    background: var(--paper); color: var(--ink); cursor: pointer;
+  }
+  .demo button:hover { border-color: var(--accent); color: var(--accent); }
+  .demo button.danger { border-color: var(--accent); color: var(--accent); }
+  .demo button.responsive { border-color: var(--success); color: var(--success); }
+  .demo .log {
+    font-family: var(--mono); font-size: 0.8rem;
+    background: var(--code-bg); padding: 0.6rem 0.75rem; border-radius: 4px;
+    min-height: 3em; white-space: pre-wrap; margin-top: 0.6rem;
+    max-height: 220px; overflow: auto;
+  }
+  .demo .hint { color: var(--ink-soft); font-size: 0.85rem; margin-top: 0.5rem; font-family: var(--sans); }
+  .box { width: 40px; height: 40px; background: var(--accent); border-radius: 4px;
+         animation: slide 2s linear infinite alternate; will-change: transform; }
+  @keyframes slide { from { transform: translateX(0); } to { transform: translateX(var(--travel, 200px)); } }
+  .track { width: 100%; overflow: hidden; background: var(--code-bg); padding: 6px 0; border-radius: 4px; margin-bottom: 0.75rem; }
+  table.compact { border-collapse: collapse; width: 100%; font-family: var(--sans); font-size: 0.9rem; margin: 1rem 0; }
+  table.compact th, table.compact td { padding: 0.5rem; border: 1px solid var(--rule); text-align: left; vertical-align: top; }
+  table.compact th { background: var(--code-bg); font-weight: 600; }
+</style>
+</head>
+<body>
+
+<div class="meta">
+  <span>Lesson 05</span>
+  <span>Parallelism</span>
+  <span>~9 min</span>
+</div>
+
+<div class="eyebrow">Off the main thread, entirely</div>
+<h1>Web Workers</h1>
+
+<p>Everything so far has been about how to <em>share</em> the main thread more nicely — chunking work, yielding, scheduling. Web Workers are the escape hatch: they run JavaScript on a <strong>separate OS thread</strong>, so heavy work doesn't touch the main thread at all.</p>
+
+<h2>The mental model</h2>
+
+<p>A Web Worker is a JavaScript program running in its own thread, with its own event loop and its own memory. It <em>cannot</em>:</p>
+
+<ul>
+  <li>Touch the DOM directly.</li>
+  <li>Access <code>window</code> or <code>document</code>.</li>
+  <li>Share JS objects with the main thread (only messages).</li>
+</ul>
+
+<p>It <em>can</em>:</p>
+
+<ul>
+  <li>Run any pure computation.</li>
+  <li>Use <code>fetch</code>, <code>WebSocket</code>, IndexedDB, timers, most Web APIs that don't touch the DOM.</li>
+  <li>Talk to the main thread via <code>postMessage</code> (async, structured cloning).</li>
+</ul>
+
+<div class="demo">
+  <h4>Demo — parse + heavy crunch on main vs worker</h4>
+  <div class="track"><div class="box"></div></div>
+  <button id="mainParse" class="danger">Parse + crunch on main thread (~2 s)</button>
+  <button id="workerParse">Parse + crunch on worker (~2 s)</button>
+  <button class="responsive" id="responsive">Am I responsive?</button>
+  <div class="log" id="log">Ready.</div>
+  <div class="hint">Both do the same work: parse 5 MB of JSON, then run 1500 passes of math over all 40k rows (~2 s of solid CPU). Click "main thread" — the animation freezes dead and clicks queue up. Click "worker" — animation stays smooth, clicks land instantly. Same total CPU; different thread.</div>
+</div>
+
+<h2>The code, minimum viable</h2>
+
+<p>Main page:</p>
+<pre><code>const worker = new Worker('worker.js');
+
+worker.postMessage({ cmd: 'parse', data: bigString });
+
+worker.addEventListener('message', (e) =&gt; {
+  console.log('worker replied:', e.data);
+});</code></pre>
+
+<p><code>worker.js</code>:</p>
+<pre><code>self.addEventListener('message', (e) =&gt; {
+  if (e.data.cmd === 'parse') {
+    const result = JSON.parse(e.data.data);
+    self.postMessage({ ok: true, size: Object.keys(result).length });
+  }
+});</code></pre>
+
+<p>That's it. The worker runs on a real OS thread; when you <code>postMessage</code>, the browser serializes the payload (structured clone) and delivers it to the worker's event loop.</p>
+
+<h2>Inline workers (no separate file)</h2>
+
+<p>For quick experiments, you can build a worker from an inline Blob — that's what the demo above does:</p>
+
+<pre><code>const src = `
+  self.addEventListener('message', (e) =&gt; {
+    const result = JSON.parse(e.data);
+    self.postMessage(Object.keys(result).length);
+  });
+`;
+const worker = new Worker(URL.createObjectURL(
+  new Blob([src], { type: 'application/javascript' })
+));</code></pre>
+
+<p>Real apps ship workers as separate files (or as bundled modules with <code>new Worker(url, { type: 'module' })</code>).</p>
+
+<h2>Transferring big data efficiently</h2>
+
+<p>By default, <code>postMessage</code> uses <strong>structured cloning</strong> — a deep copy. For a 100 MB <code>ArrayBuffer</code>, that's a 100 MB copy. For large binary data, use <em>transferable objects</em>:</p>
+
+<pre><code>const buffer = new ArrayBuffer(100 * 1024 * 1024);
+worker.postMessage(buffer, [buffer]); // 2nd arg = transfer list
+// After transfer, `buffer` in the main thread is detached — length 0.
+// The worker now owns those bytes. Zero-copy hand-off.</code></pre>
+
+<p>Transferable types include <code>ArrayBuffer</code>, <code>MessagePort</code>, <code>ImageBitmap</code>, <code>OffscreenCanvas</code>, and a handful of others.</p>
+
+<div class="callout">
+  <span class="label">The postMessage cost</span>
+  Structured cloning is fast but not free. Rough numbers on a modern laptop: 1 KB &rarr; 0.05 ms round trip; 1 MB &rarr; 5 ms; 10 MB &rarr; 50 ms (you just created a long task). Transferable <code>ArrayBuffer</code> is constant time regardless of size (~0.1 ms).
+</div>
+
+<h2>SharedArrayBuffer — for the rare hard case</h2>
+
+<p>If you need <em>actual</em> shared memory (audio processing, physics, hot loops with high-frequency updates), use <code>SharedArrayBuffer</code>. Both threads read/write the same bytes; coordinate with <code>Atomics</code>. Requires special HTTP headers (<code>COOP</code> + <code>COEP</code>) to enable.</p>
+
+<h2>When to use a worker</h2>
+
+<table class="compact">
+  <thead><tr><th>Good fit</th><th>Bad fit</th></tr></thead>
+  <tbody>
+    <tr>
+      <td>
+        <ul>
+          <li>Parsing / transforming large JSON</li>
+          <li>Image or video processing</li>
+          <li>Cryptography (except <code>SubtleCrypto</code>)</li>
+          <li>Regex on huge text</li>
+          <li>Compression / decompression</li>
+          <li>Pathfinding, layout algorithms, physics</li>
+          <li>ML inference (transformers.js, WebNN)</li>
+        </ul>
+      </td>
+      <td>
+        <ul>
+          <li>Tiny work — postMessage overhead eats gains</li>
+          <li>Frequent DOM updates — can't touch DOM from worker</li>
+          <li>Simple <code>fetch</code> — already async on main</li>
+          <li>Chatty protocols — many round-trips kill perf</li>
+        </ul>
+      </td>
+    </tr>
+  </tbody>
+</table>
+
+<h2>Types of workers</h2>
+
+<ul>
+  <li><strong>Dedicated Worker</strong> — one worker, one page (what this demo uses).</li>
+  <li><strong>Shared Worker</strong> — one worker, multiple pages of the same origin. Useful for coordinating tabs.</li>
+  <li><strong>Service Worker</strong> — special worker that sits between your page and the network. For caching, offline, push notifications. Different lifecycle entirely.</li>
+  <li><strong>Worklets</strong> — tiny purpose-built workers: <code>AudioWorklet</code>, <code>PaintWorklet</code>. Run in specific rendering contexts.</li>
+</ul>
+
+<h2>Check your recall</h2>
+
+<div class="quiz">
+  <div class="q-eyebrow">Question 1 of 3</div>
+  <p class="q-prompt">Why can a Web Worker keep an animation smooth while running the same 200 ms JSON parse that freezes it on the main thread?</p>
+  <input type="text" placeholder="Your answer…" autocomplete="off">
+  <button class="reveal-btn">Reveal answer</button>
+  <div class="answer"><strong>Answer:</strong> The worker runs on a separate OS thread with its own event loop. The main thread stays free to run rAF callbacks, dispatch input events, and coordinate style/layout/paint. Total CPU across the machine is the same or higher, but the main thread is idle for the duration.</div>
+</div>
+
+<div class="quiz">
+  <div class="q-eyebrow">Question 2 of 3</div>
+  <p class="q-prompt">You <code>postMessage(bigBuffer)</code> and see a 40 ms hitch on the main thread even though the work is happening in the worker. Why, and how do you fix it?</p>
+  <input type="text" placeholder="Your answer…" autocomplete="off">
+  <button class="reveal-btn">Reveal answer</button>
+  <div class="answer"><strong>Answer:</strong> Structured cloning is deep-copying the buffer on the sender side. Use the transfer list: <code>postMessage(bigBuffer, [bigBuffer])</code>. That hands ownership to the worker with zero copy — the main thread's reference becomes detached.</div>
+</div>
+
+<div class="quiz">
+  <div class="q-eyebrow">Question 3 of 3</div>
+  <p class="q-prompt">Name two things a worker <em>cannot</em> do, and one thing it can do that surprises people.</p>
+  <input type="text" placeholder="Your answer…" autocomplete="off">
+  <button class="reveal-btn">Reveal answer</button>
+  <div class="answer"><strong>Answer:</strong> Can't: touch the DOM, use <code>window</code>/<code>document</code>. Can (surprising to some): use <code>fetch</code>, <code>WebSocket</code>, IndexedDB, timers, <code>SubtleCrypto</code>, most non-DOM Web APIs. Modern rendering pipelines can even use <code>OffscreenCanvas</code> to paint from a worker.</div>
+</div>
+
+<div class="lesson-footer">
+  <div class="primary-source">
+    <strong>Primary source for this lesson:</strong> <a href="https://developer.mozilla.org/en-US/docs/Web/API/Web_Workers_API/Using_web_workers">MDN — Using Web Workers</a>, <a href="https://developer.mozilla.org/en-US/docs/Web/API/Web_Workers_API/Transferable_objects">MDN — Transferable objects</a>, and <a href="https://web.dev/articles/off-main-thread">web.dev — When to use Web Workers</a>.
+  </div>
+  <div>
+    <strong>Go deeper:</strong> <a href="0005b-transfer-blobs-object-urls.html">Lesson 05b — Structured clone, transferables, Blob &amp; object URLs</a> unpacks the data-transfer sections above and the <code>Blob</code> + <code>createObjectURL</code> trick the inline-worker demo uses.
+  </div>
+  <div>
+    <strong>Next up:</strong> Lesson 06 — <em>Observer APIs</em>. Reacting to layout without polling: <code>IntersectionObserver</code> for visibility, <code>ResizeObserver</code> for size, <code>MutationObserver</code> for DOM.
+  </div>
+</div>
+
+<script>
+  const track = document.querySelector('.track');
+  const box = document.querySelector('.box');
+  const setTravel = () => box.style.setProperty('--travel', (track.clientWidth - 40) + 'px');
+  setTravel();
+  window.addEventListener('resize', setTravel);
+
+  const logEl = document.getElementById('log');
+  const log = (m) => { logEl.textContent += '\n' + m; logEl.scrollTop = logEl.scrollHeight; };
+
+  const clickedAt = new WeakMap();
+  document.querySelectorAll('button.responsive').forEach(btn => {
+    btn.addEventListener('pointerdown', () => clickedAt.set(btn, performance.now()));
+    btn.addEventListener('click', () => {
+      const d = performance.now() - (clickedAt.get(btn) ?? performance.now());
+      log(`✓ click delay: ${d.toFixed(0)}ms`);
+    });
+  });
+
+  let bigJson = null;
+  function makeBigJson() {
+    if (bigJson) return bigJson;
+    log('Building 5MB JSON payload…');
+    const rows = [];
+    for (let i = 0; i < 40000; i++) {
+      rows.push({ id: i, name: 'row_' + i, tags: ['a', 'b', 'c'], meta: { x: i * 1.5, y: Math.sin(i) } });
+    }
+    bigJson = JSON.stringify(rows);
+    log(`Built payload: ${(bigJson.length / 1024 / 1024).toFixed(2)} MB`);
+    return bigJson;
+  }
+
+  // Identical work on both threads: parse the JSON, then 500 passes of
+  // dependent floating-point math over every row. The dependent accumulator
+  // (each iteration needs the previous result) stops the JIT from skipping it.
+  const crunchSrc = `
+    function parseAndCrunch(data) {
+      const tParse = performance.now();
+      const rows = JSON.parse(data);
+      const parseMs = performance.now() - tParse;
+      const tCrunch = performance.now();
+      let acc = 0;
+      for (let pass = 0; pass < 1500; pass++) {
+        for (let i = 0; i < rows.length; i++) {
+          const m = rows[i].meta;
+          acc = Math.sqrt(m.x * m.x + m.y * m.y + Math.abs(acc)) + Math.sin(acc + i);
+        }
+      }
+      return { count: rows.length, parseMs, crunchMs: performance.now() - tCrunch, acc };
+    }
+  `;
+  // eslint-disable-next-line no-eval
+  eval(crunchSrc); // defines parseAndCrunch on the main thread too
+
+  document.getElementById('mainParse').addEventListener('click', () => {
+    const data = makeBigJson();
+    log('▸ parse + crunch on MAIN thread… (watch the box)');
+    // Let the log line paint before we block the thread.
+    requestAnimationFrame(() => setTimeout(() => {
+      const r = parseAndCrunch(data);
+      log(`✓ main thread: parsed ${r.count} rows in ${r.parseMs.toFixed(0)}ms, crunched in ${r.crunchMs.toFixed(0)}ms — thread was blocked the whole time`);
+    }, 0));
+  });
+
+  const workerSrc = crunchSrc + `
+    self.addEventListener('message', (e) => {
+      self.postMessage(parseAndCrunch(e.data));
+    });
+  `;
+  const worker = new Worker(URL.createObjectURL(new Blob([workerSrc], { type: 'application/javascript' })));
+  worker.addEventListener('message', (e) => {
+    const r = e.data;
+    log(`✓ worker: parsed ${r.count} rows in ${r.parseMs.toFixed(0)}ms, crunched in ${r.crunchMs.toFixed(0)}ms — main thread never blocked`);
+  });
+
+  document.getElementById('workerParse').addEventListener('click', () => {
+    const data = makeBigJson();
+    log('▸ posting to worker…');
+    worker.postMessage(data);
+    log('  (main thread free — try "Am I responsive?" now)');
+  });
+</script>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

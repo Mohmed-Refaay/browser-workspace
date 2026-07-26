@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Browser Workspace</title>
+<link rel="stylesheet" href="assets/style.css">
+<style>
+  .lesson-list {
+    list-style: none;
+    padding: 0;
+    margin: 1rem 0 0;
+  }
+  .lesson-list > li {
+    margin: 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .lesson-list > li:first-child { border-top: 1px solid var(--rule); }
+  .lesson-list a.lesson {
+    display: grid;
+    grid-template-columns: 3.5rem 1fr;
+    gap: 0.75rem 1rem;
+    padding: 0.85rem 0.15rem;
+    text-decoration: none;
+    color: inherit;
+  }
+  .lesson-list a.lesson:hover { text-decoration: none; }
+  .lesson-list a.lesson:hover .title { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
+  .lesson-list .num {
+    font-family: var(--sans);
+    font-size: 0.8rem;
+    letter-spacing: 0.06em;
+    color: var(--ink-soft);
+    padding-top: 0.2rem;
+  }
+  .lesson-list .title {
+    font-family: var(--sans);
+    font-weight: 600;
+    font-size: 1.05rem;
+    line-height: 1.3;
+  }
+  .lesson-list .blurb {
+    grid-column: 2;
+    font-family: var(--sans);
+    font-size: 0.85rem;
+    color: var(--ink-soft);
+    margin-top: 0.15rem;
+  }
+  .demos {
+    grid-column: 2;
+    margin: 0.45rem 0 0;
+    padding: 0;
+    list-style: none;
+    font-family: var(--sans);
+    font-size: 0.85rem;
+  }
+  .demos li { margin: 0.2rem 0; }
+  .demos a { color: var(--accent); }
+  .track {
+    margin-top: 2.5rem;
+  }
+  .track h2 {
+    margin-bottom: 0.35rem;
+  }
+  .track-note {
+    font-family: var(--sans);
+    font-size: 0.9rem;
+    color: var(--ink-soft);
+    margin: 0 0 0.5rem;
+  }
+</style>
+</head>
+<body>
+
+<div class="meta">
+  <span>Browser Workspace</span>
+  <span>Lessons</span>
+</div>
+
+<div class="eyebrow">Staff+ fluency in how the browser actually works</div>
+<h1>Browser Workspace</h1>
+<p>Short interactive lessons on the pixel pipeline, the event loop, modern browser APIs, and the HTTP headers that shape security and performance. Open a lesson to read, run demos, and quiz yourself.</p>
+
+<section class="track">
+  <h2>Foundations</h2>
+  <p class="track-note">Pipeline, scheduling, workers, observers, and measurement.</p>
+  <ol class="lesson-list">
+    <li>
+      <a class="lesson" href="lessons/0001-the-pixel-pipeline.html">
+        <span class="num">01</span>
+        <span class="title">The Pixel Pipeline</span>
+        <span class="blurb">The mental model everything hangs off</span>
+      </a>
+      <ul class="demos">
+        <li><a href="lessons/0001-budgets-demo.html">Demo — 16.6ms vs 50ms</a></li>
+      </ul>
+    </li>
+    <li>
+      <a class="lesson" href="lessons/0002-the-event-loop.html">
+        <span class="num">02</span>
+        <span class="title">The Event Loop</span>
+        <span class="blurb">The other half of the mental model</span>
+      </a>
+      <ul class="demos">
+        <li><a href="lessons/0002-event-loop-demo.html">Demo — see it run</a></li>
+      </ul>
+    </li>
+    <li>
+      <a class="lesson" href="lessons/0003-raf-and-ric.html">
+        <span class="num">03</span>
+        <span class="title">requestAnimationFrame &amp; requestIdleCallback</span>
+        <span class="blurb">Hooking into the event loop</span>
+      </a>
+    </li>
+    <li>
+      <a class="lesson" href="lessons/0004-microtasks-vs-macrotasks.html">
+        <span class="num">04</span>
+        <span class="title">Microtasks vs macrotasks</span>
+        <span class="blurb">Every queue in the loop</span>
+      </a>
+    </li>
+    <li>
+      <a class="lesson" href="lessons/0005-web-workers.html">
+        <span class="num">05</span>
+        <span class="title">Web Workers</span>
+        <span class="blurb">Off the main thread, entirely</span>
+      </a>
+    </li>
+    <li>
+      <a class="lesson" href="lessons/0005b-transfer-blobs-object-urls.html">
+        <span class="num">05b</span>
+        <span class="title">Structured clone, transferables, Blob &amp; object URLs</span>
+        <span class="blurb">How bytes actually move between threads</span>
+      </a>
+    </li>
+    <li>
+      <a class="lesson" href="lessons/0006-observers.html">
+        <span class="num">06</span>
+        <span class="title">Observer APIs</span>
+        <span class="blurb">Reacting to layout without polling</span>
+      </a>
+    </li>
+    <li>
+      <a class="lesson" href="lessons/0007-performance-api.html">
+        <span class="num">07</span>
+        <span class="title">The Performance API</span>
+        <span class="blurb">How the browser tells you about performance</span>
+      </a>
+    </li>
+  </ol>
+</section>
+
+<section class="track">
+  <h2>Headers track</h2>
+  <p class="track-note">From Content-Type through CORS to COOP/COEP and performance headers.</p>
+  <ol class="lesson-list">
+    <li>
+      <a class="lesson" href="lessons/0008-http-headers.html">
+        <span class="num">08</span>
+        <span class="title">Headers: the browser's instruction set</span>
+        <span class="blurb">Start of the headers track</span>
+      </a>
+    </li>
+    <li>
+      <a class="lesson" href="lessons/0009-origins-and-cors.html">
+        <span class="num">09</span>
+        <span class="title">Origins, CORS &amp; credentials</span>
+        <span class="blurb">The boundary everything else is built on</span>
+      </a>
+    </li>
+    <li>
+      <a class="lesson" href="lessons/0010-cross-origin-isolation.html">
+        <span class="num">10</span>
+        <span class="title">Cross-origin isolation</span>
+        <span class="blurb">Why two headers to unlock one class</span>
+      </a>
+    </li>
+    <li>
+      <a class="lesson" href="lessons/0011-security-policy-headers.html">
+        <span class="num">11</span>
+        <span class="title">Security policy headers</span>
+        <span class="blurb">Assume the injection already happened</span>
+      </a>
+    </li>
+    <li>
+      <a class="lesson" href="lessons/0012-performance-headers.html">
+        <span class="num">12</span>
+        <span class="title">Headers that shape performance</span>
+        <span class="blurb">Latency you can't fix in JavaScript</span>
+      </a>
+    </li>
+  </ol>
+</section>
+
+<div class="lesson-footer">
+  <div>Local study workspace — open any lesson and work through it at your own pace.</div>
+</div>
+
+</body>
+</html>

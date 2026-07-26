@@ -1,0 +1,293 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Lesson 03 — requestAnimationFrame &amp; requestIdleCallback</title>
+<link rel="stylesheet" href="../assets/style.css">
+<style>
+  /* Local additions for interactive demos, using the shared palette */
+  .demo { border: 1px solid var(--rule); border-radius: 6px; padding: 1rem 1.25rem; margin: 1.5rem 0; background: var(--paper); }
+  .demo h4 { font-family: var(--sans); font-size: 0.9rem; text-transform: uppercase; letter-spacing: 0.08em; color: var(--ink-soft); margin: 0 0 0.75rem; }
+  .demo button {
+    font-family: var(--sans); font-size: 0.85rem;
+    padding: 0.4rem 0.8rem; margin: 0.2rem 0.3rem 0.2rem 0;
+    border: 1px solid var(--rule); border-radius: 4px;
+    background: var(--paper); color: var(--ink); cursor: pointer;
+  }
+  .demo button:hover { border-color: var(--accent); color: var(--accent); }
+  .demo button.danger { border-color: var(--accent); color: var(--accent); }
+  .demo .log {
+    font-family: var(--mono); font-size: 0.8rem;
+    background: var(--code-bg); padding: 0.6rem 0.75rem; border-radius: 4px;
+    min-height: 3em; white-space: pre-wrap; margin-top: 0.6rem;
+    max-height: 220px; overflow: auto;
+  }
+  .demo .hint { color: var(--ink-soft); font-size: 0.85rem; margin-top: 0.5rem; font-family: var(--sans); }
+  #ballTrack { width: 100%; height: 110px; background: var(--code-bg); border-radius: 4px; position: relative; overflow: hidden; margin-top: 0.5rem; }
+  .ball { position: absolute; width: 36px; height: 36px; border-radius: 50%; }
+  #ballRAF { top: 10px; background: var(--accent); }
+  #ballTimeout { top: 60px; background: var(--ink-soft); }
+  table.compact { border-collapse: collapse; width: 100%; font-family: var(--sans); font-size: 0.9rem; margin: 1rem 0; }
+  table.compact th, table.compact td { padding: 0.5rem; border: 1px solid var(--rule); text-align: left; vertical-align: top; }
+  table.compact th { background: var(--code-bg); font-weight: 600; }
+</style>
+</head>
+<body>
+
+<div class="meta">
+  <span>Lesson 03</span>
+  <span>Scheduling</span>
+  <span>~8 min</span>
+</div>
+
+<div class="eyebrow">Hooking into the event loop</div>
+<h1><code>requestAnimationFrame</code> &amp; <code>requestIdleCallback</code></h1>
+
+<p>You know from lesson 02 that the event loop renders on its own schedule (~every 16.6 ms at 60 Hz). This lesson is about how you hook into that schedule instead of fighting it. Two APIs, one purpose each:</p>
+
+<ul>
+  <li><code>requestAnimationFrame(fn)</code> — "run <code>fn</code> just before the next paint." For anything visual.</li>
+  <li><code>requestIdleCallback(fn)</code> — "run <code>fn</code> when the browser has nothing better to do." For deferrable background work.</li>
+</ul>
+
+<h2>Why <code>requestAnimationFrame</code> exists</h2>
+
+<p>Say you want to move an element 1 pixel per frame. The naive approach uses <code>setInterval</code>:</p>
+
+<pre><code>setInterval(() =&gt; {
+  element.style.left = (parseFloat(element.style.left) + 1) + 'px';
+}, 16);</code></pre>
+
+<p>Three problems:</p>
+<ol>
+  <li><strong>Not aligned to frames.</strong> Your update fires at 16 ms, but the browser paints at frame boundaries (0, 16.6, 33.3, …). Sometimes two updates land in one frame (wasted work); sometimes zero (skipped).</li>
+  <li><strong>Wastes CPU when the tab is hidden.</strong> <code>setInterval</code> keeps firing. rAF pauses automatically.</li>
+  <li><strong>Wrong device rate.</strong> On a 120 Hz display, 16 ms is stale; on a 30 Hz e-reader, too fast. rAF matches the actual refresh rate.</li>
+</ol>
+
+<div class="demo">
+  <h4>Demo — see the difference</h4>
+  <div id="ballTrack">
+    <div class="ball" id="ballRAF"></div>
+    <div class="ball" id="ballTimeout"></div>
+  </div>
+  <button id="startBalls">Start both</button>
+  <button id="stopBalls">Stop</button>
+  <div class="hint">Top ball = <code>requestAnimationFrame</code>. Bottom ball = <code>setInterval(16ms)</code>. Switch to another tab for a few seconds, then come back. The rAF ball paused (rAF stops in the background); the setInterval ball kept running and is now ahead.</div>
+</div>
+
+<h2>The rAF pattern</h2>
+
+<pre><code>function animate(timestamp) {
+  // timestamp = DOMHighResTimeStamp of when this frame started
+  update(timestamp);
+  requestAnimationFrame(animate);
+}
+requestAnimationFrame(animate);</code></pre>
+
+<p>Use the <code>timestamp</code> argument to compute progress, not <code>performance.now()</code> or a step counter. It's the exact time the browser started this frame — making animations resilient to skipped frames.</p>
+
+<div class="callout">
+  <span class="label">The read-then-write rule</span>
+  Inside rAF, if you read layout (<code>getBoundingClientRect</code>, <code>offsetHeight</code>, …) and then write layout (<code>style.width = ...</code>), do <em>all</em> reads first, then <em>all</em> writes. Interleaving them causes "layout thrashing" — the browser has to recompute layout between each pair.
+</div>
+
+<div class="demo">
+  <h4>Demo — layout thrashing vs batched</h4>
+  <button id="thrash" class="danger">Thrash: read/write × 200</button>
+  <button id="batched">Batched: 200 reads, then 200 writes</button>
+  <div class="log" id="perfLog">Ready.</div>
+  <div class="hint">Same result on screen, very different cost. Compare "Recalculate Style" and "Layout" in DevTools → Performance.</div>
+</div>
+
+<h2>When <em>not</em> to use rAF</h2>
+
+<ul>
+  <li><strong>Non-visual work.</strong> rAF is coupled to paint. For data processing, use <code>scheduler.postTask</code> or a Web Worker.</li>
+  <li><strong>Throttling scroll/resize handlers.</strong> Prefer <code>ResizeObserver</code>, passive scroll listeners, <code>IntersectionObserver</code>. rAF-throttling was the classic pattern for a reason though — it caps you at the frame rate.</li>
+</ul>
+
+<h2><code>requestIdleCallback</code> — the "when there's nothing else" API</h2>
+
+<pre><code>requestIdleCallback((deadline) =&gt; {
+  while (deadline.timeRemaining() &gt; 0 &amp;&amp; workQueue.length) {
+    doOneUnit(workQueue.shift());
+  }
+  if (workQueue.length) requestIdleCallback(sameFn);
+}, { timeout: 2000 });</code></pre>
+
+<p>The callback gets a <code>deadline</code> object with:</p>
+<ul>
+  <li><code>timeRemaining()</code> — ms left in the current idle period (max ~50 ms).</li>
+  <li><code>didTimeout</code> — true if the browser fired you because your <code>{ timeout }</code> ran out, not because it was actually idle.</li>
+</ul>
+
+<p>Use it for genuinely deferrable work: sending analytics, warming caches, prefetching, indexing. Never rely on it firing quickly — under sustained load, without a <code>timeout</code>, it may never fire.</p>
+
+<div class="callout">
+  <span class="label">Compatibility trap</span>
+  Safari doesn't support <code>requestIdleCallback</code>. The modern replacement is <code>scheduler.postTask(fn, { priority: 'background' })</code>. Feature-detect and fall back to <code>setTimeout(fn, 0)</code> as a last resort.
+</div>
+
+<div class="demo">
+  <h4>Demo — idle callback with <code>timeRemaining</code></h4>
+  <button id="idleWork">Process 100 items via requestIdleCallback</button>
+  <button id="blocker" class="danger">Hold main thread busy while it runs</button>
+  <div class="log" id="idleLog">Ready.</div>
+  <div class="hint">Click "Process 100 items", then immediately click "Hold main thread busy" a few times. The idle callback pauses while the thread is busy, resumes during quiet periods.</div>
+</div>
+
+<h2>The Scheduler API — modern replacements</h2>
+
+<p>The <code>scheduler.postTask</code> and <code>scheduler.yield</code> APIs (Chrome/Edge; polyfillable) supersede many rAF-for-tasks and rIC use cases:</p>
+
+<pre><code>// Yield to the browser between chunks — modern setTimeout(0) replacement
+async function processLargeList(items) {
+  for (const item of items) {
+    doWork(item);
+    if (needToYield()) await scheduler.yield();
+  }
+}
+
+// Prioritized task scheduling
+scheduler.postTask(sendAnalytics, { priority: 'background' });
+scheduler.postTask(renderUpdate,  { priority: 'user-blocking' });</code></pre>
+
+<p>Priorities: <code>user-blocking</code> (urgent, before next paint), <code>user-visible</code> (default, soon), <code>background</code> (whenever, roughly like rIC).</p>
+
+<h2>Decision table</h2>
+
+<table class="compact">
+  <thead><tr><th>You want to…</th><th>Reach for</th></tr></thead>
+  <tbody>
+    <tr><td>Move something on screen next frame</td><td><code>requestAnimationFrame</code></td></tr>
+    <tr><td>Break up a long JS task</td><td><code>await scheduler.yield()</code> (or <code>setTimeout(0)</code>)</td></tr>
+    <tr><td>Run when the browser is idle</td><td><code>requestIdleCallback</code> or <code>scheduler.postTask({priority:'background'})</code></td></tr>
+    <tr><td>Prioritize between multiple tasks</td><td><code>scheduler.postTask</code></td></tr>
+    <tr><td>Genuinely heavy computation</td><td>Web Worker (next lesson)</td></tr>
+  </tbody>
+</table>
+
+<h2>Check your recall</h2>
+
+<div class="quiz">
+  <div class="q-eyebrow">Question 1 of 3</div>
+  <p class="q-prompt">Why is a <code>setInterval(fn, 16)</code> animation worse than <code>requestAnimationFrame</code>, even if they fire at the same average rate?</p>
+  <input type="text" placeholder="Your answer…" autocomplete="off">
+  <button class="reveal-btn">Reveal answer</button>
+  <div class="answer"><strong>Answer:</strong> setInterval isn't frame-aligned (some frames get two updates, some get none), keeps running in background tabs, and doesn't adapt to display refresh rate (120 Hz vs 60 Hz vs 30 Hz).</div>
+</div>
+
+<div class="quiz">
+  <div class="q-eyebrow">Question 2 of 3</div>
+  <p class="q-prompt">Inside a rAF callback you read <code>offsetHeight</code>, write a style, read <code>offsetHeight</code> again, write a style — 200 pairs total. Why is that slow, and how do you fix it?</p>
+  <input type="text" placeholder="Your answer…" autocomplete="off">
+  <button class="reveal-btn">Reveal answer</button>
+  <div class="answer"><strong>Answer:</strong> Layout thrashing. Each write invalidates layout; each subsequent read forces the browser to recompute it. Batch: do all 200 reads first, then all 200 writes.</div>
+</div>
+
+<div class="quiz">
+  <div class="q-eyebrow">Question 3 of 3</div>
+  <p class="q-prompt">You want to send analytics that must eventually fire. Which API, and what's the trap?</p>
+  <input type="text" placeholder="Your answer…" autocomplete="off">
+  <button class="reveal-btn">Reveal answer</button>
+  <div class="answer"><strong>Answer:</strong> <code>requestIdleCallback(fn, { timeout: N })</code> — but without the <code>{ timeout }</code> option, on a busy page it may <em>never</em> fire. Modern alternative: <code>scheduler.postTask(fn, { priority: 'background' })</code>.</div>
+</div>
+
+<div class="lesson-footer">
+  <div class="primary-source">
+    <strong>Primary source for this lesson:</strong> <a href="https://developer.mozilla.org/en-US/docs/Web/API/Window/requestAnimationFrame">MDN — requestAnimationFrame</a>, <a href="https://developer.mozilla.org/en-US/docs/Web/API/Window/requestIdleCallback">MDN — requestIdleCallback</a>, and <a href="https://developer.chrome.com/blog/introducing-scheduler-yield">Chrome — Introducing scheduler.yield</a>.
+  </div>
+  <div>
+    <strong>Next up:</strong> Lesson 04 goes deeper on <em>microtasks vs macrotasks</em> — every queue in the event loop, the ordering puzzles that trip up experienced developers, and the two starvation modes.
+  </div>
+</div>
+
+<script>
+  // Balls demo
+  let rafId, intervalId;
+  const rafBall = document.getElementById('ballRAF');
+  const timBall = document.getElementById('ballTimeout');
+  document.getElementById('startBalls').addEventListener('click', () => {
+    if (rafId || intervalId) return;
+    let rx = 0, tx = 0;
+    const track = document.getElementById('ballTrack');
+    const maxX = () => track.clientWidth - 40;
+    function raf() {
+      rx = (rx + 1) % maxX();
+      rafBall.style.transform = `translateX(${rx}px)`;
+      rafId = requestAnimationFrame(raf);
+    }
+    rafId = requestAnimationFrame(raf);
+    intervalId = setInterval(() => {
+      tx = (tx + 1) % maxX();
+      timBall.style.transform = `translateX(${tx}px)`;
+    }, 16);
+  });
+  document.getElementById('stopBalls').addEventListener('click', () => {
+    cancelAnimationFrame(rafId); clearInterval(intervalId);
+    rafId = null; intervalId = null;
+  });
+
+  // Layout thrashing demo
+  const perfLog = document.getElementById('perfLog');
+  const plog = (m) => { perfLog.textContent = m; };
+  const strip = document.createElement('div');
+  strip.style.cssText = 'display:flex;gap:1px;margin-top:0.6rem;';
+  for (let i = 0; i < 200; i++) {
+    const el = document.createElement('div');
+    el.style.cssText = 'width:6px;height:18px;background:var(--accent-soft);';
+    strip.appendChild(el);
+  }
+  document.getElementById('perfLog').after(strip);
+
+  document.getElementById('thrash').addEventListener('click', () => {
+    const t0 = performance.now();
+    for (const el of strip.children) {
+      const w = el.offsetWidth;
+      el.style.width = (w + 1) + 'px';
+    }
+    plog(`Thrashed: ${(performance.now() - t0).toFixed(1)}ms`);
+  });
+  document.getElementById('batched').addEventListener('click', () => {
+    const t0 = performance.now();
+    const widths = [];
+    for (const el of strip.children) widths.push(el.offsetWidth);
+    for (let i = 0; i < strip.children.length; i++) {
+      strip.children[i].style.width = (widths[i] + 1) + 'px';
+    }
+    plog(`Batched: ${(performance.now() - t0).toFixed(1)}ms`);
+  });
+
+  // requestIdleCallback demo
+  const idleLog = document.getElementById('idleLog');
+  const ilog = (m) => { idleLog.textContent += '\n' + m; idleLog.scrollTop = idleLog.scrollHeight; };
+  document.getElementById('idleWork').addEventListener('click', () => {
+    idleLog.textContent = '';
+    const queue = Array.from({length: 100}, (_, i) => i);
+    const ric = window.requestIdleCallback || ((fn) => setTimeout(() => fn({timeRemaining: () => 50, didTimeout: false}), 0));
+    function process(deadline) {
+      let done = 0;
+      while (deadline.timeRemaining() > 1 && queue.length) {
+        queue.shift();
+        const end = performance.now() + 0.5;
+        while (performance.now() < end) {}
+        done++;
+      }
+      ilog(`processed ${done}, ${queue.length} remaining, ${deadline.timeRemaining().toFixed(1)}ms left`);
+      if (queue.length) ric(process, {timeout: 3000});
+      else ilog('✓ all done');
+    }
+    ric(process, {timeout: 3000});
+  });
+  document.getElementById('blocker').addEventListener('click', () => {
+    const end = performance.now() + 200;
+    while (performance.now() < end) {}
+    ilog('— blocked main thread for 200ms —');
+  });
+</script>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

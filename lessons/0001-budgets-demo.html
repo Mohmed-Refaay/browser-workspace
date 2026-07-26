@@ -1,0 +1,191 @@
+<meta charset="utf-8" />
+<title>16.6ms vs 50ms — feel it</title>
+<style>
+  body {
+    font-family: system-ui, sans-serif;
+    max-width: 720px;
+    margin: 2rem auto;
+    padding: 0 1rem;
+    color: #222;
+  }
+  h1 {
+    font-size: 1.3rem;
+  }
+  .stage {
+    border: 1px solid #ccc;
+    border-radius: 8px;
+    padding: 1rem;
+    margin: 1rem 0;
+  }
+  .box {
+    width: 40px;
+    height: 40px;
+    background: #4a90e2;
+    border-radius: 6px;
+    animation: slide 2s linear infinite alternate;
+    will-change: transform;
+  }
+  @keyframes slide {
+    from {
+      transform: translateX(0);
+    }
+    to {
+      transform: translateX(var(--travel, 200px));
+    }
+  }
+  .track {
+    width: 100%;
+    overflow: hidden;
+    background: #fafafa;
+    padding: 4px 0;
+  }
+  button {
+    padding: 0.6rem 1rem;
+    margin: 0.3rem 0.3rem 0.3rem 0;
+    font-size: 0.9rem;
+    border: 1px solid #888;
+    background: #f4f4f4;
+    border-radius: 6px;
+    cursor: pointer;
+  }
+  button:hover {
+    background: #e8e8e8;
+  }
+  button.responsive {
+    background: #eaf5ea;
+    border-color: #7aa87a;
+  }
+  button.responsive:hover {
+    background: #daecda;
+  }
+  .log {
+    font-family: ui-monospace, monospace;
+    font-size: 0.85rem;
+    background: #f7f7f7;
+    padding: 0.6rem;
+    border-radius: 6px;
+    min-height: 3em;
+    white-space: pre-wrap;
+  }
+  .hint {
+    color: #666;
+    font-size: 0.85rem;
+    margin-top: 0.4rem;
+  }
+</style>
+
+<h1>Feel the two budgets: 16.6 ms (smoothness) vs 50 ms (responsiveness)</h1>
+
+<p>
+  The blue square below animates at 60 fps. Watch it while you click each
+  button. Also click the "Am I responsive?" button after each — notice the
+  delay.
+</p>
+
+<div class="stage">
+  <div class="track"><div class="box"></div></div>
+  <button class="responsive">Am I responsive? (click me)</button>
+  <div class="log" id="log">Waiting for clicks…</div>
+</div>
+
+<div class="stage">
+  <h3>1. Tiny task (~5 ms) — under both budgets</h3>
+  <button data-ms="5">Run 5 ms task</button>
+  <button class="responsive">Am I responsive?</button>
+  <div class="hint">Animation stays smooth, click feels instant.</div>
+</div>
+
+<div class="stage">
+  <h3>2. Medium task (~40 ms) — over 16.6 ms, under 50 ms</h3>
+  <button data-ms="40">Run 40 ms task</button>
+  <button class="responsive">Am I responsive?</button>
+  <div class="hint">
+    You'll see a small stutter in the animation (dropped frames), but a click
+    still feels responsive. NOT a "Long Task".
+  </div>
+</div>
+
+<div class="stage">
+  <h3>3. Long task (~200 ms) — over both budgets</h3>
+  <button data-ms="200">Run 200 ms task</button>
+  <button class="responsive">Am I responsive?</button>
+  <div class="hint">
+    Animation freezes AND if you click during it, the response is delayed. This
+    IS a "Long Task" (>50 ms).
+  </div>
+</div>
+
+<div class="stage">
+  <h3>4. Long task split into 40 ms chunks</h3>
+  <button id="chunked">Run 200 ms of work in 5 × 40 ms chunks</button>
+  <button class="responsive">Am I responsive?</button>
+  <div class="hint">
+    Same total work, but yields to the event loop between chunks. Clicks get
+    through in-between; animation still stutters (chunks are >16.6 ms).
+  </div>
+</div>
+
+<script>
+  // Measure the track width so translateX can travel the full distance.
+  const track = document.querySelector(".track");
+  const box = document.querySelector(".box");
+  const setTravel = () => {
+    box.style.setProperty("--travel", track.clientWidth - 40 + "px");
+  };
+  setTravel();
+  window.addEventListener("resize", setTravel);
+
+  const log = document.getElementById("log");
+  const say = (msg) => {
+    log.textContent = msg + "\n" + log.textContent;
+  };
+
+  // Busy-wait to simulate synchronous CPU work
+  function block(ms) {
+    const end = performance.now() + ms;
+    while (performance.now() < end) {
+      /* burn */
+    }
+  }
+
+  const clickedAt = new WeakMap();
+  document.querySelectorAll("button.responsive").forEach((btn) => {
+    btn.addEventListener("pointerdown", (e) => {
+      clickedAt.set(btn, performance.now());
+    });
+    btn.addEventListener("click", () => {
+      const handledAt = performance.now();
+      const pressedAt = clickedAt.get(btn) ?? handledAt;
+      const delay = handledAt - pressedAt;
+      say(`✅ click handled — waited ${delay.toFixed(0)}ms before handler ran`);
+    });
+  });
+
+  document.querySelectorAll("button[data-ms]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const ms = Number(btn.dataset.ms);
+      const start = performance.now();
+      say(`▶ blocking main thread for ${ms}ms…`);
+      block(ms);
+      say(`⏹ done after ${(performance.now() - start).toFixed(0)}ms`);
+    });
+  });
+
+  // Chunked version — yields between chunks so click events can fire
+  document.getElementById("chunked").addEventListener("click", async () => {
+    say("▶ starting chunked work (5 × 40ms)");
+    for (let i = 0; i < 5; i++) {
+      block(40);
+      say(`  chunk ${i + 1}/5 done, yielding…`);
+      await new Promise((r) => setTimeout(r, 0));
+    }
+    say("⏹ chunked work complete");
+  });
+</script>
+
+<p style="color: #666; font-size: 0.85rem">
+  <strong>How to use:</strong> open DevTools → Performance, record while
+  clicking each button. You'll see the 40 ms and 200 ms tasks flagged in red as
+  Long Tasks (>50 ms) or as dropped frames (>16.6 ms). The chunked version shows
+  5 separate tasks with gaps where the browser could handle input and paint.
+</p>

@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Lesson 01 — The Pixel Pipeline</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<div class="meta">
+  <span>Lesson 01</span>
+  <span>Foundations</span>
+  <span>~7 min</span>
+</div>
+
+<div class="eyebrow">The mental model everything hangs off</div>
+<h1>The Pixel Pipeline</h1>
+<p>Between the moment JavaScript mutates the DOM and the moment your monitor emits a photon, the browser runs a fixed sequence of stages. Every performance conversation at staff level starts here. If you can name each stage, what it costs, and what triggers it, you can reason about almost any web perf problem.</p>
+
+<h2>The five stages</h2>
+
+<div class="pipeline">
+  <div class="stage"><strong>1. JS</strong>Mutate the DOM / CSSOM</div>
+  <div class="stage"><strong>2. Style</strong>Recompute which rules apply to which nodes</div>
+  <div class="stage"><strong>3. Layout</strong>Compute geometry (position, size)</div>
+  <div class="stage"><strong>4. Paint</strong>Fill pixels into layers</div>
+  <div class="stage"><strong>5. Composite</strong>Stitch layers together on the GPU</div>
+</div>
+
+<p>This is the pipeline used by every Chromium browser and, with slightly different terminology, by Firefox (WebRender) and Safari (WebKit). The canonical Chrome team reference is <a href="https://web.dev/articles/rendering-performance">web.dev — Rendering Performance</a> and the definitive deep-dive is Steve Kobes's talk <a href="https://www.youtube.com/watch?v=K2QHdgAKP-s">Life of a Pixel</a>.</p>
+
+<h3>What triggers each stage</h3>
+<p>The critical insight: <strong>not every change runs every stage.</strong> The pipeline runs top-down and short-circuits.</p>
+<ul>
+  <li>Change a <strong>layout</strong> property (<code>width</code>, <code>top</code>, <code>font-size</code>, DOM structure) → Style → Layout → Paint → Composite. Full pipeline.</li>
+  <li>Change a <strong>paint-only</strong> property (<code>color</code>, <code>background</code>, <code>box-shadow</code>) → Style → Paint → Composite. Skips layout.</li>
+  <li>Change a <strong>compositor-only</strong> property (<code>transform</code>, <code>opacity</code>, <code>filter</code>) → Composite only. Runs on the GPU thread. Cheapest possible change.</li>
+</ul>
+
+<p>This is why <em>"animate <code>transform</code>, not <code>top</code>"</em> is the most-repeated performance advice on the web. See CSS Triggers (archived but still accurate) and <a href="https://web.dev/articles/animations-guide">web.dev — Animations Guide</a>.</p>
+
+<h2>Frame budget: 16.6 ms</h2>
+<p>At 60 Hz, you have <strong>~16.6 ms per frame</strong>. Subtract browser overhead and you actually have ~10 ms for your own work. Miss that budget and the frame drops — the user sees jank. On a 120 Hz display: ~8.3 ms total. See <a href="https://aerotwist.com/blog/the-anatomy-of-a-frame/">Anatomy of a Frame</a>.</p>
+
+<div class="callout">
+  <span class="label">The two silent killers</span>
+  <strong>Forced synchronous layout ("layout thrashing").</strong> When JS <em>writes</em> to the DOM and then <em>reads</em> a layout property (<code>offsetHeight</code>, <code>getBoundingClientRect</code>, <code>getComputedStyle</code>), the browser must synchronously recompute layout mid-frame to give you a correct answer. Do this in a loop and you've turned an O(n) render into O(n²). Detected in DevTools Performance panel as purple "Layout" bars mid-JS task.
+</div>
+
+<div class="callout">
+  <span class="label">Long tasks</span>
+  Any JS task &gt; 50 ms blocks the main thread from doing style/layout/paint <em>and</em> from responding to input. This is why <strong>INP</strong> (Interaction to Next Paint) — the current Core Web Vital that replaced FID in March 2024 — is dominated by long tasks. See <a href="https://web.dev/articles/optimize-inp">Optimize INP</a>.
+</div>
+
+<h2>Staff-level framing</h2>
+
+<div class="staff-lens">
+  <span class="label">How to talk about this in a design review</span>
+  When someone proposes "we'll just animate the sidebar sliding open by changing its <code>width</code>," the staff-level move is: <em>"That'll trigger layout on every frame for the whole subtree — probably every list item too. Can we use <code>transform: translateX</code> instead and promote it to its own compositor layer with <code>will-change: transform</code>?"</em> You've just moved the animation off the main thread entirely.
+</div>
+
+<div class="staff-lens">
+  <span class="label">Numbers to have in your pocket</span>
+  <ul>
+    <li>60 Hz → 16.6 ms/frame · 120 Hz → 8.3 ms/frame</li>
+    <li>Long task threshold: <strong>50 ms</strong></li>
+    <li>INP "good" threshold: <strong>≤ 200 ms</strong></li>
+    <li>LCP "good" threshold: <strong>≤ 2.5 s</strong></li>
+    <li>CLS "good" threshold: <strong>≤ 0.1</strong></li>
+  </ul>
+  Source: <a href="https://web.dev/articles/vitals">web.dev — Web Vitals</a>.
+</div>
+
+<h2>Check your recall</h2>
+<p>Try to answer from memory before revealing. Retrieval is the point.</p>
+
+<div class="quiz">
+  <div class="q-eyebrow">Question 1 of 4</div>
+  <p class="q-prompt">Name the five stages of the pixel pipeline in order.</p>
+  <input type="text" placeholder="Your answer…" autocomplete="off">
+  <button class="reveal-btn">Reveal answer</button>
+  <div class="answer"><strong>Answer:</strong> JS → Style → Layout → Paint → Composite.</div>
+</div>
+
+<div class="quiz">
+  <div class="q-eyebrow">Question 2 of 4</div>
+  <p class="q-prompt">Which CSS properties can be animated <em>without</em> triggering layout or paint?</p>
+  <input type="text" placeholder="Your answer…" autocomplete="off">
+  <button class="reveal-btn">Reveal answer</button>
+  <div class="answer"><strong>Answer:</strong> <code>transform</code>, <code>opacity</code>, and <code>filter</code>. These are composited on the GPU and skip the main-thread pipeline.</div>
+</div>
+
+<div class="quiz">
+  <div class="q-eyebrow">Question 3 of 4</div>
+  <p class="q-prompt">What is "layout thrashing" and what code pattern causes it?</p>
+  <input type="text" placeholder="Your answer…" autocomplete="off">
+  <button class="reveal-btn">Reveal answer</button>
+  <div class="answer"><strong>Answer:</strong> Forcing the browser to synchronously recompute layout multiple times in one frame by interleaving DOM writes with reads of layout properties (like <code>offsetHeight</code>) in a loop. Fix: batch all reads first, then all writes.</div>
+</div>
+
+<div class="quiz">
+  <div class="q-eyebrow">Question 4 of 4</div>
+  <p class="q-prompt">At 60 Hz, what is your per-frame budget in milliseconds, and what is the "long task" threshold?</p>
+  <input type="text" placeholder="Your answer…" autocomplete="off">
+  <button class="reveal-btn">Reveal answer</button>
+  <div class="answer"><strong>Answer:</strong> 16.6 ms per frame at 60 Hz. Long task threshold is 50 ms — anything longer blocks input and rendering.</div>
+</div>
+
+<div class="lesson-footer">
+  <div class="primary-source">
+    <strong>Primary source for this lesson:</strong> <a href="https://web.dev/articles/rendering-performance">web.dev — Rendering Performance</a>. If you only read one thing, read this. For the deep version, watch <a href="https://www.youtube.com/watch?v=K2QHdgAKP-s">Life of a Pixel</a> (Steve Kobes, Chrome team, ~40 min).
+  </div>
+  <div>
+    <strong>Next up:</strong> Lesson 02 will unpack the <em>event loop</em> — microtasks, macrotasks, and where <code>requestAnimationFrame</code> fits in the frame. That's the other half of the mental model.
+  </div>
+  <div class="ask-teacher">
+    Something unclear or want to go deeper on any stage? Ask your teacher (me) — I can spin up a focused sub-lesson, dig into DevTools examples, or expand any staff-level framing.
+  </div>
+</div>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>
